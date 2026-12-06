@@ -1,0 +1,120 @@
+import "server-only";
+import { NextResponse } from "next/server";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { ensureUserRecords } from "@/lib/supabase/bootstrap";
+import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
+import { extractClientIp } from "@/lib/security/sanitize";
+import { checkDailyChatEntitlement } from "@/lib/entitlements";
+import { AIProviderError, type AIUsage } from "@/lib/ai/provider";
+import type { LanguageCode, OrchestratorModule } from "@/lib/constants";
+
+export type AuthorizedContext = {
+  supabase: SupabaseClient;
+  user: User;
+  language: LanguageCode;
+  planTier: "free" | "pro";
+};
+
+export async function requireAuthorizedAiUser(
+  request: Request
+): Promise<{ ctx: AuthorizedContext } | { errorResponse: NextResponse }> {
+  const supabase = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Please sign in to continue." },
+        { status: 401 }
+      ),
+    };
+  }
+
+  await ensureUserRecords(supabase, user);
+
+  const { data: settings } = await supabase
+    .from("user_settings")
+    .select("dpdp_consent_accepted, preferred_language, plan_tier")
+    .eq("user_id", user.id)
+    .single();
+
+  if (!settings?.dpdp_consent_accepted) {
+    return {
+      errorResponse: NextResponse.json(
+        {
+          error:
+            "Please accept the DPDP privacy consent screen before using AI features.",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  try {
+    await enforceRateLimit(user.id, extractClientIp(request.headers));
+  } catch (err) {
+    if (err instanceof RateLimitError) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: err.message },
+          {
+            status: 429,
+            headers: { "Retry-After": String(err.retryAfterSeconds) },
+          }
+        ),
+      };
+    }
+    throw err;
+  }
+
+  const entitlement = await checkDailyChatEntitlement(supabase, user.id);
+  if (!entitlement.allowed) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: entitlement.reason ?? "Daily AI limit reached." },
+        { status: 429 }
+      ),
+    };
+  }
+
+  return {
+    ctx: {
+      supabase,
+      user,
+      language: (settings.preferred_language || "en") as LanguageCode,
+      planTier: entitlement.plan,
+    },
+  };
+}
+
+export async function logAiUsage(
+  supabase: SupabaseClient,
+  userId: string,
+  module: OrchestratorModule,
+  usage: AIUsage
+): Promise<void> {
+  await supabase.from("ai_usage_logs").insert({
+    user_id: userId,
+    module,
+    model: usage.model,
+    input_tokens: usage.inputTokens,
+    output_tokens: usage.outputTokens,
+    total_tokens: usage.totalTokens,
+  });
+}
+
+export function handleApiError(err: unknown, fallbackMessage: string): NextResponse {
+  if (err instanceof AIProviderError) {
+    const status = err.code === "MISSING_API_KEY" ? 503 : 502;
+    return NextResponse.json({ error: err.message }, { status });
+  }
+  return NextResponse.json(
+    {
+      error: err instanceof Error ? err.message : fallbackMessage,
+    },
+    { status: 500 }
+  );
+}
