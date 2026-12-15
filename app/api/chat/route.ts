@@ -148,7 +148,6 @@ export async function POST(request: Request) {
       allTurns: orderedTurns,
       existingSummary,
       alreadySummarizedCount: existingSummarizedCount,
-      signal: request.signal,
     });
 
     if (summarized.didUpdateSummary) {
@@ -180,13 +179,15 @@ export async function POST(request: Request) {
       );
     }
 
-    // 8. Stream SSE response
+    // 8. Stream SSE response (abort cleanly only if client cancels/closes the response stream)
     const encoder = new TextEncoder();
     const resolvedConversationId = conversationId as string;
+    const streamAbortController = new AbortController();
 
     const stream = new ReadableStream({
       async start(controller) {
         const sendEvent = (event: OrchestratorStreamEvent) => {
+          if (streamAbortController.signal.aborted) return;
           const payload = `data: ${JSON.stringify(event)}\n\n`;
           controller.enqueue(encoder.encode(payload));
         };
@@ -201,11 +202,11 @@ export async function POST(request: Request) {
             conversationSummary: summarized.summary,
             language,
             voiceMetrics,
-            signal: request.signal,
+            signal: streamAbortController.signal,
             emit: sendEvent,
           });
         } catch (err) {
-          if (request.signal.aborted) {
+          if (streamAbortController.signal.aborted) {
             return;
           }
           captureServerError("api.chat.stream", err);
@@ -221,6 +222,9 @@ export async function POST(request: Request) {
             // Stream already closed by client abort
           }
         }
+      },
+      cancel() {
+        streamAbortController.abort();
       },
     });
 

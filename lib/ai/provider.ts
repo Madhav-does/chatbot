@@ -80,7 +80,8 @@ export class AIProviderError extends Error {
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash";
-export const DEFAULT_AI_TIMEOUT_MS = 25_000;
+export const EMERGENCY_FAST_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_AI_TIMEOUT_MS = 15_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 function getGeminiClient(): {
@@ -211,30 +212,35 @@ async function runWithRetryAndFallback<T>(params: {
   fn: (modelToUse: string) => Promise<T>;
 }): Promise<{ result: T; modelUsed: string; usedFallback: boolean }> {
   const { primaryModel, fallbackModel, timeoutMs = DEFAULT_AI_TIMEOUT_MS, signal, fn } = params;
+  const candidateModels = Array.from(
+    new Set([primaryModel, fallbackModel, EMERGENCY_FAST_MODEL].filter(Boolean))
+  );
+
   let lastError: unknown;
 
-  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
-    try {
-      const result = await withTimeout(fn(primaryModel), timeoutMs, signal);
-      return { result, modelUsed: primaryModel, usedFallback: false };
-    } catch (err) {
-      lastError = err;
-      if (isAbortError(err) || !isTransientError(err)) {
-        throw err;
-      }
-      if (attempt < MAX_TRANSIENT_RETRIES) {
-        const delay = params.skipBackoff ? 0 : computeBackoffDelayMs(attempt);
-        await sleep(delay, signal);
-      }
-    }
-  }
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+    const currentModel = candidateModels[modelIdx];
+    const usedFallback = modelIdx > 0;
+    const maxAttempts = modelIdx === 0 ? MAX_TRANSIENT_RETRIES + 1 : 1;
 
-  if (fallbackModel && fallbackModel !== primaryModel) {
-    try {
-      const result = await withTimeout(fn(fallbackModel), timeoutMs, signal);
-      return { result, modelUsed: fallbackModel, usedFallback: true };
-    } catch (fallbackErr) {
-      lastError = fallbackErr;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const result = await withTimeout(fn(currentModel), timeoutMs, signal);
+        return { result, modelUsed: currentModel, usedFallback };
+      } catch (err) {
+        lastError = err;
+        if (isAbortError(err) || !isTransientError(err)) {
+          throw err;
+        }
+        // If a model timed out once, move straight to the next fallback model instead of hanging again
+        if (err instanceof AIProviderError && err.code === "TIMEOUT") {
+          break;
+        }
+        if (attempt < maxAttempts - 1) {
+          const delay = params.skipBackoff ? 0 : computeBackoffDelayMs(attempt);
+          await sleep(delay, signal);
+        }
+      }
     }
   }
 
@@ -316,7 +322,8 @@ function addUsage(a: AIUsage, b: AIUsage): AIUsage {
   };
 }
 
-function normalizeUpstreamError(err: unknown): AIProviderError {
+function normalizeUpstreamError(err: unknown): Error {
+  if (isAbortError(err)) return err instanceof Error ? err : new DOMException("Aborted", "AbortError");
   if (err instanceof AIProviderError) return err;
   const msg = err instanceof Error ? err.message : String(err);
   const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
@@ -468,11 +475,19 @@ export async function generateJSON<T>(
         .map((i) => `${i.path.join(".") || "root"}: ${i.message}`)
         .join("; ");
     } catch (err) {
+      if (isAbortError(err)) {
+        throw err;
+      }
       if (err instanceof SyntaxError) {
         lastParseError = "Malformed JSON syntax";
       } else {
         const normalized = normalizeUpstreamError(err);
-        if (options.fallback !== undefined && normalized.code !== "MISSING_API_KEY" && normalized.code !== "SAFETY_BLOCKED") {
+        if (
+          options.fallback !== undefined &&
+          normalized instanceof AIProviderError &&
+          normalized.code !== "MISSING_API_KEY" &&
+          normalized.code !== "SAFETY_BLOCKED"
+        ) {
           return {
             data: options.fallback,
             usage: cumulativeUsage,
