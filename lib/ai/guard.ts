@@ -7,6 +7,7 @@ import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
 import { extractClientIp } from "@/lib/security/sanitize";
 import { checkDailyChatEntitlement } from "@/lib/entitlements";
 import { AIProviderError, type AIUsage } from "@/lib/ai/provider";
+import { captureServerError } from "@/lib/observability/error-tracking";
 import type { LanguageCode, OrchestratorModule } from "@/lib/constants";
 
 export type AuthorizedContext = {
@@ -141,5 +142,6 @@ export function handleApiError(err: unknown, fallbackMessage: string): NextRespo
       }
     );
   }
+  captureServerError("api.route", err);
   return NextResponse.json({ error: fallbackMessage }, { status: 500 });
 }

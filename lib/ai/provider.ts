@@ -1,6 +1,7 @@
 import "server-only";
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { captureServerError } from "@/lib/observability/error-tracking";
 
 export type AIUsage = {
   inputTokens: number;
@@ -319,7 +320,9 @@ function normalizeUpstreamError(err: unknown): AIProviderError {
   if (err instanceof AIProviderError) return err;
   const msg = err instanceof Error ? err.message : String(err);
   const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
-  console.error("[AIProvider] Upstream error status:", statusMatch?.[1] ?? "unknown");
+  captureServerError("ai.provider.upstream", err, {
+    httpStatus: statusMatch?.[1] ?? "unknown",
+  });
 
   if (/api key|unauthorized|permission|401|403/i.test(msg)) {
     return new AIProviderError(

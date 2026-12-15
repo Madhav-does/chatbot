@@ -11,6 +11,7 @@ import {
   type OrchestratorStreamEvent,
 } from "@/lib/ai/orchestrator";
 import { summarizeOlderTurnsIfNeeded } from "@/lib/ai/history";
+import { captureServerError } from "@/lib/observability/error-tracking";
 import type { LanguageCode } from "@/lib/constants";
 
 export async function POST(request: Request) {
@@ -207,6 +208,7 @@ export async function POST(request: Request) {
           if (request.signal.aborted) {
             return;
           }
+          captureServerError("api.chat.stream", err);
           const friendlyMessage =
             err instanceof AIProviderError
               ? err.message
@@ -239,6 +241,7 @@ export async function POST(request: Request) {
         }
       );
     }
+    captureServerError("api.chat.request", err);
     return NextResponse.json(
       {
         error: "Unexpected server error. Please try again.",
