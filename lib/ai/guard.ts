@@ -72,10 +72,23 @@ export async function requireAuthorizedAiUser(
 
   const entitlement = await checkDailyChatEntitlement(supabase, user.id);
   if (!entitlement.allowed) {
+    const now = new Date();
+    const nextUtcMidnight = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() + 1
+    );
+    const retryAfterSeconds = Math.max(
+      60,
+      Math.ceil((nextUtcMidnight - now.getTime()) / 1000)
+    );
     return {
       errorResponse: NextResponse.json(
         { error: entitlement.reason ?? "Daily AI limit reached." },
-        { status: 429 }
+        {
+          status: 429,
+          headers: { "Retry-After": String(retryAfterSeconds) },
+        }
       ),
     };
   }
@@ -111,10 +124,14 @@ export function handleApiError(err: unknown, fallbackMessage: string): NextRespo
     const status = err.code === "MISSING_API_KEY" ? 503 : 502;
     return NextResponse.json({ error: err.message }, { status });
   }
-  return NextResponse.json(
-    {
-      error: err instanceof Error ? err.message : fallbackMessage,
-    },
-    { status: 500 }
-  );
+  if (err instanceof RateLimitError) {
+    return NextResponse.json(
+      { error: err.message },
+      {
+        status: 429,
+        headers: { "Retry-After": String(err.retryAfterSeconds) },
+      }
+    );
+  }
+  return NextResponse.json({ error: fallbackMessage }, { status: 500 });
 }

@@ -1,17 +1,12 @@
 import { NextResponse } from "next/server";
 import mammoth from "mammoth";
-import {
-  MAX_FILE_SIZE_BYTES,
-  MAX_TEXT_INPUT_CHARS,
-  STORAGE_BUCKET,
-} from "@/lib/constants";
+import { MAX_TEXT_INPUT_CHARS, STORAGE_BUCKET } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON, type AIAttachment } from "@/lib/ai/provider";
 import { AI_BEHAVIOUR_RULES } from "@/lib/ai/prompts";
+import { validateUploadedResumeFile } from "@/lib/security/file-validation";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { ResumeParsedOutputSchema } from "@/lib/types/domain";
-
-const ALLOWED_EXTENSIONS = new Set(["pdf", "docx", "jpg", "jpeg", "png", "txt"]);
 
 export async function POST(request: Request) {
   const auth = await requireAuthorizedAiUser(request);
@@ -33,51 +28,20 @@ export async function POST(request: Request) {
       );
     }
 
-    if (file.size === 0) {
-      return NextResponse.json(
-        { error: "The selected file is empty." },
-        { status: 400 }
-      );
-    }
-
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      return NextResponse.json(
-        { error: "File is too large. Maximum allowed size is 5 MB." },
-        { status: 400 }
-      );
-    }
-
-    const ext = (file.name.split(".").pop() ?? "").toLowerCase();
-    if (ext === "doc") {
-      return NextResponse.json(
-        {
-          error:
-            "Old .DOC files are not supported. Please open your file in Word or Google Docs and save it as .DOCX or .PDF, then upload again.",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (!ALLOWED_EXTENSIONS.has(ext)) {
-      return NextResponse.json(
-        {
-          error:
-            "Unsupported file type. Please upload PDF, DOCX, JPG, JPEG, PNG, or TXT.",
-        },
-        { status: 400 }
-      );
-    }
-
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // Upload original file to private storage under <userId>/resumes/
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
-    const storagePath = `${user.id}/resumes/${Date.now()}-${safeName}`;
-    await supabase.storage.from(STORAGE_BUCKET).upload(storagePath, buffer, {
-      contentType: file.type || "application/octet-stream",
-      upsert: false,
+    // Validate size, extension, AND actual file content/magic bytes before storing or parsing
+    const validation = validateUploadedResumeFile({
+      name: file.name,
+      size: file.size,
+      buffer,
     });
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 });
+    }
+
+    const { ext, mimeType, safeName } = validation;
 
     let extractedPlainText = "";
     const attachments: AIAttachment[] = [];
@@ -85,8 +49,27 @@ export async function POST(request: Request) {
     if (ext === "txt") {
       extractedPlainText = buffer.toString("utf8").slice(0, MAX_TEXT_INPUT_CHARS);
     } else if (ext === "docx") {
-      const result = await mammoth.extractRawText({ buffer });
-      extractedPlainText = result.value.slice(0, MAX_TEXT_INPUT_CHARS);
+      try {
+        const result = await mammoth.extractRawText({ buffer });
+        extractedPlainText = result.value.trim().slice(0, MAX_TEXT_INPUT_CHARS);
+        if (!extractedPlainText) {
+          return NextResponse.json(
+            {
+              error:
+                "Could not read text from this .DOCX file. Please ensure it is not empty or password-protected.",
+            },
+            { status: 400 }
+          );
+        }
+      } catch {
+        return NextResponse.json(
+          {
+            error:
+              "Could not parse this .DOCX file. Please re-save it as a standard .DOCX or .PDF and try again.",
+          },
+          { status: 400 }
+        );
+      }
     } else if (ext === "pdf") {
       attachments.push({
         type: "document",
@@ -94,13 +77,27 @@ export async function POST(request: Request) {
         base64Data: buffer.toString("base64"),
       });
     } else {
-      // jpg / jpeg / png -> read with Gemini Vision model
-      const mimeType = ext === "png" ? "image/png" : "image/jpeg";
       attachments.push({
         type: "image",
         mimeType,
         base64Data: buffer.toString("base64"),
       });
+    }
+
+    // Upload original verified file to private storage under <userId>/resumes/
+    const storagePath = `${user.id}/resumes/${Date.now()}-${safeName}`;
+    const { error: uploadErr } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .upload(storagePath, buffer, {
+        contentType: mimeType,
+        upsert: false,
+      });
+
+    if (uploadErr) {
+      return NextResponse.json(
+        { error: "Could not store uploaded resume securely. Please try again." },
+        { status: 500 }
+      );
     }
 
     const systemInstruction = [
@@ -133,7 +130,7 @@ export async function POST(request: Request) {
     }
 
     const resumeTitle =
-      file.name.replace(/\.[^.]+$/, "").slice(0, 100) || "Uploaded Resume";
+      safeName.replace(/\.[^.]+$/, "").slice(0, 100) || "Uploaded Resume";
 
     const { data: savedResume, error: insertErr } = await supabase
       .from("resumes")
@@ -147,8 +144,8 @@ export async function POST(request: Request) {
           extractedPlainText || parsedAi.data.extracted_text
         ).slice(0, MAX_TEXT_INPUT_CHARS),
         source_file_path: storagePath,
-        source_file_name: file.name,
-        source_file_mime: file.type || ext,
+        source_file_name: safeName,
+        source_file_mime: mimeType,
       })
       .select("*")
       .single();
@@ -166,7 +163,7 @@ export async function POST(request: Request) {
       .insert({
         user_id: user.id,
         status: "pending",
-        reason: `Extracted from uploaded resume: ${file.name}`,
+        reason: `Extracted from uploaded resume: ${safeName}`,
         proposed_changes: parsedAi.data.profile_proposal,
       })
       .select("*")

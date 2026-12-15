@@ -39,14 +39,29 @@ export async function DELETE(request: Request) {
       );
     }
 
-    // 1. Delete any stored files in private bucket under <userId>/
-    const { data: files } = await admin.storage
-      .from(STORAGE_BUCKET)
-      .list(user.id, { limit: 1000 });
+    // 1. Recursively delete any stored files in private bucket under <userId>/
+    async function collectStoragePaths(prefix: string): Promise<string[]> {
+      const { data: entries } = await admin!.storage
+        .from(STORAGE_BUCKET)
+        .list(prefix, { limit: 1000 });
+      if (!entries || entries.length === 0) return [];
 
-    if (files && files.length > 0) {
-      const paths = files.map((f) => `${user.id}/${f.name}`);
-      await admin.storage.from(STORAGE_BUCKET).remove(paths);
+      const paths: string[] = [];
+      for (const entry of entries) {
+        const fullPath = `${prefix}/${entry.name}`;
+        // Supabase Storage returns id === null for virtual folder prefixes
+        if (entry.id === null) {
+          paths.push(...(await collectStoragePaths(fullPath)));
+        } else {
+          paths.push(fullPath);
+        }
+      }
+      return paths;
+    }
+
+    const storagePaths = await collectStoragePaths(user.id);
+    if (storagePaths.length > 0) {
+      await admin.storage.from(STORAGE_BUCKET).remove(storagePaths);
     }
 
     // 2. Delete user auth record (cascades through all user_id FK tables)

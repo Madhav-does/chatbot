@@ -18,12 +18,27 @@ type MemoryBucket = {
 
 const memoryBuckets = new Map<string, MemoryBucket>();
 
-const USER_LIMIT_PER_MINUTE = 15;
-const IP_LIMIT_PER_MINUTE = 30;
-const WINDOW_MS = 60_000;
+export const USER_LIMIT_PER_MINUTE = 15;
+export const IP_LIMIT_PER_MINUTE = 30;
+export const RATE_LIMIT_WINDOW_SECONDS = 60;
+const WINDOW_MS = RATE_LIMIT_WINDOW_SECONDS * 1000;
+const MAX_MEMORY_BUCKETS = 2_000;
 
-function checkMemoryBucket(key: string, maxRequests: number): { allowed: boolean; retryAfterSeconds: number } {
-  const now = Date.now();
+function pruneMemoryBuckets(now: number): void {
+  if (memoryBuckets.size <= MAX_MEMORY_BUCKETS) return;
+  for (const [key, bucket] of memoryBuckets.entries()) {
+    if (now - bucket.windowStartMs >= WINDOW_MS) {
+      memoryBuckets.delete(key);
+    }
+  }
+}
+
+export function checkMemoryBucket(
+  key: string,
+  maxRequests: number,
+  now = Date.now()
+): { allowed: boolean; retryAfterSeconds: number } {
+  pruneMemoryBuckets(now);
   const existing = memoryBuckets.get(key);
 
   if (!existing || now - existing.windowStartMs >= WINDOW_MS) {
@@ -32,7 +47,10 @@ function checkMemoryBucket(key: string, maxRequests: number): { allowed: boolean
   }
 
   if (existing.count >= maxRequests) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((existing.windowStartMs + WINDOW_MS - now) / 1000));
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((existing.windowStartMs + WINDOW_MS - now) / 1000)
+    );
     return { allowed: false, retryAfterSeconds };
   }
 
@@ -40,10 +58,36 @@ function checkMemoryBucket(key: string, maxRequests: number): { allowed: boolean
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
-async function checkDbBucket(key: string, maxRequests: number): Promise<{ allowed: boolean; retryAfterSeconds: number } | null> {
+export function resetMemoryRateLimits(): void {
+  memoryBuckets.clear();
+}
+
+async function checkDbBucket(
+  key: string,
+  maxRequests: number
+): Promise<{ allowed: boolean; retryAfterSeconds: number } | null> {
   const admin = getAdminSupabaseClient();
   if (!admin) return null;
 
+  // Prefer atomic Postgres RPC when migration 004 is applied
+  const { data: rpcData, error: rpcError } = await admin.rpc("consume_rate_limit", {
+    p_bucket_key: key,
+    p_max_requests: maxRequests,
+    p_window_seconds: RATE_LIMIT_WINDOW_SECONDS,
+  });
+
+  if (!rpcError && Array.isArray(rpcData) && rpcData[0]) {
+    const row = rpcData[0] as {
+      allowed?: boolean;
+      retry_after_seconds?: number;
+    };
+    return {
+      allowed: Boolean(row.allowed),
+      retryAfterSeconds: Number(row.retry_after_seconds ?? 0),
+    };
+  }
+
+  // Legacy fallback if 004_phase1_security.sql has not been applied yet
   const now = new Date();
   const { data: existing, error } = await admin
     .from("rate_limit_buckets")
@@ -88,23 +132,40 @@ async function checkDbBucket(key: string, maxRequests: number): Promise<{ allowe
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
-export async function enforceRateLimit(userId: string, ipAddress: string): Promise<void> {
-  const userKey = `user:${userId}`;
-  const ipKey = `ip:${ipAddress}`;
+export async function enforceRateLimit(
+  userId: string | null | undefined,
+  ipAddress: string
+): Promise<void> {
+  const normalizedIp = ipAddress.trim() || "127.0.0.1";
+  const ipKey = `ip:${normalizedIp}`;
 
-  const [userCheck, ipCheck] = await Promise.all([
-    checkDbBucket(userKey, USER_LIMIT_PER_MINUTE),
-    checkDbBucket(ipKey, IP_LIMIT_PER_MINUTE),
-  ]);
+  if (userId) {
+    const userKey = `user:${userId}`;
+    const [userCheck, ipCheck] = await Promise.all([
+      checkDbBucket(userKey, USER_LIMIT_PER_MINUTE),
+      checkDbBucket(ipKey, IP_LIMIT_PER_MINUTE),
+    ]);
 
-  const effectiveUser = userCheck ?? checkMemoryBucket(userKey, USER_LIMIT_PER_MINUTE);
-  if (!effectiveUser.allowed) {
-    throw new RateLimitError(
-      `You are sending messages too quickly. Please wait ${effectiveUser.retryAfterSeconds} seconds and try again.`,
-      effectiveUser.retryAfterSeconds
-    );
+    const effectiveUser =
+      userCheck ?? checkMemoryBucket(userKey, USER_LIMIT_PER_MINUTE);
+    if (!effectiveUser.allowed) {
+      throw new RateLimitError(
+        `You are sending requests too quickly. Please wait ${effectiveUser.retryAfterSeconds} seconds and try again.`,
+        effectiveUser.retryAfterSeconds
+      );
+    }
+
+    const effectiveIp = ipCheck ?? checkMemoryBucket(ipKey, IP_LIMIT_PER_MINUTE);
+    if (!effectiveIp.allowed) {
+      throw new RateLimitError(
+        `Too many requests from your network right now. Please wait ${effectiveIp.retryAfterSeconds} seconds and try again.`,
+        effectiveIp.retryAfterSeconds
+      );
+    }
+    return;
   }
 
+  const ipCheck = await checkDbBucket(ipKey, IP_LIMIT_PER_MINUTE);
   const effectiveIp = ipCheck ?? checkMemoryBucket(ipKey, IP_LIMIT_PER_MINUTE);
   if (!effectiveIp.allowed) {
     throw new RateLimitError(

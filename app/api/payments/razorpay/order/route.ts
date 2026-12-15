@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
+import { extractClientIp } from "@/lib/security/sanitize";
 
 const PRO_PLAN_PRICE_INR = 199;
+const CreateOrderSchema = z.object({}).strict().optional().default({});
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
     const supabase = await createServerSupabaseClient();
     const {
@@ -12,6 +16,21 @@ export async function POST() {
 
     if (!user) {
       return NextResponse.json({ error: "Please sign in first." }, { status: 401 });
+    }
+
+    await enforceRateLimit(user.id, extractClientIp(request.headers));
+
+    const rawText = await request.text();
+    if (rawText.trim().length > 0) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+      }
+      if (!CreateOrderSchema.safeParse(parsedJson).success) {
+        return NextResponse.json({ error: "Invalid order parameters." }, { status: 400 });
+      }
     }
 
     const keyId = process.env.RAZORPAY_KEY_ID?.trim() ?? "";
@@ -73,8 +92,17 @@ export async function POST() {
       currency: orderJson.currency,
     });
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: { "Retry-After": String(err.retryAfterSeconds) },
+        }
+      );
+    }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to initialize payment." },
+      { error: "Failed to initialize payment." },
       { status: 500 }
     );
   }

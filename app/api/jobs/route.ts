@@ -4,7 +4,14 @@ import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { getFullCandidateProfile } from "@/lib/profile/service";
 import { jobSource, scoreJobAgainstProfile } from "@/lib/jobs/source";
+import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
+import { extractClientIp } from "@/lib/security/sanitize";
 import { JobInputSchema } from "@/lib/types/domain";
+
+const JobsQuerySchema = z.object({
+  kind: z.enum(["job", "internship", "apprenticeship", "assignment"]).optional(),
+  search: z.string().trim().max(100).optional(),
+});
 
 const PostJobBodySchema = z.discriminatedUnion("mode", [
   z.object({
@@ -28,15 +35,14 @@ export async function GET(request: Request) {
     }
 
     const url = new URL(request.url);
-    const kindParam = url.searchParams.get("kind");
-    const search = url.searchParams.get("search") ?? undefined;
-    const kind =
-      kindParam === "job" ||
-      kindParam === "internship" ||
-      kindParam === "apprenticeship" ||
-      kindParam === "assignment"
-        ? kindParam
-        : undefined;
+    const parsedQuery = JobsQuerySchema.safeParse({
+      kind: url.searchParams.get("kind") || undefined,
+      search: url.searchParams.get("search") || undefined,
+    });
+    if (!parsedQuery.success) {
+      return NextResponse.json({ error: "Invalid job filter parameters." }, { status: 400 });
+    }
+    const { kind, search } = parsedQuery.data;
 
     const [jobs, profile, appsRes] = await Promise.all([
       jobSource.listJobs(supabase, { kind, search }),
@@ -78,6 +84,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Please sign in first." }, { status: 401 });
     }
 
+    await enforceRateLimit(user.id, extractClientIp(request.headers));
+
     const body = await request.json().catch(() => null);
     const parsed = PostJobBodySchema.safeParse(body);
     if (!parsed.success) {
@@ -95,6 +103,15 @@ export async function POST(request: Request) {
     const imported = await jobSource.importCsv(supabase, user.id, parsed.data.csv);
     return NextResponse.json({ imported });
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      return NextResponse.json(
+        { error: err.message },
+        {
+          status: 429,
+          headers: { "Retry-After": String(err.retryAfterSeconds) },
+        }
+      );
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to add job." },
       { status: 400 }

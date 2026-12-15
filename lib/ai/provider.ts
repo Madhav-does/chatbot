@@ -69,10 +69,14 @@ export class AIProviderError extends Error {
   }
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
-const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash";
 
-function getGeminiClient(): { client: GoogleGenAI; model: string } {
+function getGeminiClient(): {
+  client: GoogleGenAI;
+  model: string;
+  fallbackModel: string;
+} {
   const apiKey = process.env.GEMINI_API_KEY?.trim() ?? "";
   if (!apiKey || apiKey === "your-gemini-api-key") {
     throw new AIProviderError(
@@ -83,9 +87,13 @@ function getGeminiClient(): { client: GoogleGenAI; model: string } {
 
   const configuredModel = process.env.GEMINI_MODEL?.trim() ?? "";
   const model = configuredModel.length > 0 ? configuredModel : DEFAULT_GEMINI_MODEL;
+  const configuredFallback = process.env.GEMINI_FALLBACK_MODEL?.trim() ?? "";
+  const fallbackModel =
+    configuredFallback.length > 0 ? configuredFallback : DEFAULT_FALLBACK_MODEL;
   return {
     client: new GoogleGenAI({ apiKey }),
     model,
+    fallbackModel,
   };
 }
 
@@ -96,17 +104,16 @@ function isTransientModelError(err: unknown): boolean {
 
 async function runWithModelFallback<T>(
   primaryModel: string,
-  fn: (modelToUse: string) => Promise<T>
+  fn: (modelToUse: string) => Promise<T>,
+  fallbackModel = DEFAULT_FALLBACK_MODEL
 ): Promise<{ result: T; modelUsed: string }> {
   try {
     return { result: await fn(primaryModel), modelUsed: primaryModel };
   } catch (err) {
-    if (!isTransientModelError(err)) {
+    if (!isTransientModelError(err) || primaryModel === fallbackModel) {
       throw err;
     }
-    const backupModel =
-      primaryModel === DEFAULT_GEMINI_MODEL ? FALLBACK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
-    return { result: await fn(backupModel), modelUsed: backupModel };
+    return { result: await fn(fallbackModel), modelUsed: fallbackModel };
   }
 }
 
@@ -175,7 +182,8 @@ function addUsage(a: AIUsage, b: AIUsage): AIUsage {
 function normalizeUpstreamError(err: unknown): AIProviderError {
   if (err instanceof AIProviderError) return err;
   const msg = err instanceof Error ? err.message : String(err);
-  console.error("[AIProvider] Upstream error:", msg);
+  const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  console.error("[AIProvider] Upstream error status:", statusMatch?.[1] ?? "unknown");
   if (/api key|unauthorized|permission|401|403/i.test(msg)) {
     return new AIProviderError(
       "UPSTREAM_ERROR",
@@ -203,19 +211,22 @@ function stripJsonCodeFence(raw: string): string {
 export async function generateText(
   options: GenerateTextOptions
 ): Promise<{ text: string; usage: AIUsage }> {
-  const { client, model } = getGeminiClient();
+  const { client, model, fallbackModel } = getGeminiClient();
 
   try {
-    const { result: interaction, modelUsed } = await runWithModelFallback(model, (m) =>
-      client.interactions.create({
-        model: m,
-        system_instruction: options.systemInstruction,
-        input: buildConversationInput(options.history, options.prompt, options.attachments),
-        generation_config: {
-          temperature: options.temperature ?? 0.4,
-        },
-        store: false,
-      })
+    const { result: interaction, modelUsed } = await runWithModelFallback(
+      model,
+      (m) =>
+        client.interactions.create({
+          model: m,
+          system_instruction: options.systemInstruction,
+          input: buildConversationInput(options.history, options.prompt, options.attachments),
+          generation_config: {
+            temperature: options.temperature ?? 0.4,
+          },
+          store: false,
+        }),
+      fallbackModel
     );
 
     return {
@@ -230,7 +241,7 @@ export async function generateText(
 export async function generateJSON<T>(
   options: GenerateJSONOptions<T>
 ): Promise<{ data: T; usage: AIUsage }> {
-  const { client, model } = getGeminiClient();
+  const { client, model, fallbackModel } = getGeminiClient();
   const jsonSchema = z.toJSONSchema(options.schema) as Record<string, unknown>;
   // Gemini Interactions API does not enforce $schema key at root; removing it avoids schema rejection.
   delete jsonSchema.$schema;
@@ -257,21 +268,24 @@ export async function generateJSON<T>(
     );
 
     try {
-      const { result: interaction, modelUsed } = await runWithModelFallback(model, (m) =>
-        client.interactions.create({
-          model: m,
-          system_instruction: options.systemInstruction,
-          input: promptInput,
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: jsonSchema,
-          },
-          generation_config: {
-            temperature: options.temperature ?? 0.2,
-          },
-          store: false,
-        })
+      const { result: interaction, modelUsed } = await runWithModelFallback(
+        model,
+        (m) =>
+          client.interactions.create({
+            model: m,
+            system_instruction: options.systemInstruction,
+            input: promptInput,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: jsonSchema,
+            },
+            generation_config: {
+              temperature: options.temperature ?? 0.2,
+            },
+            store: false,
+          }),
+        fallbackModel
       );
 
       cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, modelUsed));
@@ -307,20 +321,23 @@ export async function generateJSON<T>(
 export async function* streamText(
   options: GenerateTextOptions
 ): AsyncGenerator<StreamChunk, void, unknown> {
-  const { client, model } = getGeminiClient();
+  const { client, model, fallbackModel } = getGeminiClient();
 
   try {
-    const { result: stream, modelUsed } = await runWithModelFallback(model, (m) =>
-      client.interactions.create({
-        model: m,
-        system_instruction: options.systemInstruction,
-        input: buildConversationInput(options.history, options.prompt),
-        generation_config: {
-          temperature: options.temperature ?? 0.5,
-        },
-        stream: true,
-        store: false,
-      })
+    const { result: stream, modelUsed } = await runWithModelFallback(
+      model,
+      (m) =>
+        client.interactions.create({
+          model: m,
+          system_instruction: options.systemInstruction,
+          input: buildConversationInput(options.history, options.prompt),
+          generation_config: {
+            temperature: options.temperature ?? 0.5,
+          },
+          stream: true,
+          store: false,
+        }),
+      fallbackModel
     );
 
     let fullText = "";
@@ -352,7 +369,7 @@ export async function* streamText(
 export async function withTools(
   options: WithToolsOptions
 ): Promise<{ text: string; usage: AIUsage; toolsUsed: string[] }> {
-  const { client, model } = getGeminiClient();
+  const { client, model, fallbackModel } = getGeminiClient();
   const maxSteps = options.maxSteps ?? 4;
 
   const toolMap = new Map(options.tools.map((t) => [t.name, t]));
@@ -376,17 +393,20 @@ export async function withTools(
   const toolsUsed: string[] = [];
 
   try {
-    const initial = await runWithModelFallback(model, (m) =>
-      client.interactions.create({
-        model: m,
-        system_instruction: options.systemInstruction,
-        input: buildConversationInput(options.history, options.prompt),
-        tools: toolDeclarations,
-        generation_config: {
-          temperature: options.temperature ?? 0.4,
-        },
-        store: true,
-      })
+    const initial = await runWithModelFallback(
+      model,
+      (m) =>
+        client.interactions.create({
+          model: m,
+          system_instruction: options.systemInstruction,
+          input: buildConversationInput(options.history, options.prompt),
+          tools: toolDeclarations,
+          generation_config: {
+            temperature: options.temperature ?? 0.4,
+          },
+          store: true,
+        }),
+      fallbackModel
     );
     let interaction = initial.result;
     const activeModel = initial.modelUsed;

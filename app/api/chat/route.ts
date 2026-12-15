@@ -201,10 +201,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Unexpected server error. Please try again.",
+        error: "Unexpected server error. Please try again.",
       },
       { status: 500 }
     );
