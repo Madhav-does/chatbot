@@ -47,6 +47,7 @@ async function HomeContent() {
     module: string;
     content: string;
     widgets?: ChatWidget[];
+    feedback?: "up" | "down" | null;
   }> = [];
   let initialProposals: ProfileProposal[] = [];
 
@@ -66,7 +67,25 @@ async function HomeContent() {
         .order("created_at", { ascending: false }),
     ]);
 
-    initialMessages = ((msgRes.data ?? []) as ChatMessage[]).map((m) => ({
+    const rawMsgs = (msgRes.data ?? []) as ChatMessage[];
+    const feedbackMap = new Map<string, "up" | "down">();
+    if (rawMsgs.length > 0) {
+      const { data: fbRows } = await supabase
+        .from("chat_message_feedback")
+        .select("message_id, rating")
+        .eq("user_id", ctx.user.id)
+        .in(
+          "message_id",
+          rawMsgs.map((m) => m.id)
+        );
+      for (const row of fbRows ?? []) {
+        if (row.rating === "up" || row.rating === "down") {
+          feedbackMap.set(row.message_id as string, row.rating);
+        }
+      }
+    }
+
+    initialMessages = rawMsgs.map((m) => ({
       id: m.id,
       role: m.role,
       module: m.module,
@@ -74,6 +93,7 @@ async function HomeContent() {
       widgets: Array.isArray(m.metadata?.widgets)
         ? (m.metadata.widgets as ChatWidget[])
         : undefined,
+      feedback: feedbackMap.get(m.id) ?? null,
     }));
     initialProposals = (propRes.data ?? []) as ProfileProposal[];
   }

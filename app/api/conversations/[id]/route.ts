@@ -48,9 +48,30 @@ export async function GET(
       return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
     }
 
+    const rawMsgs = msgRes.data ?? [];
+    const feedbackMap: Record<string, "up" | "down"> = {};
+    if (rawMsgs.length > 0) {
+      const { data: fbRows } = await supabase
+        .from("chat_message_feedback")
+        .select("message_id, rating")
+        .eq("user_id", user.id)
+        .in(
+          "message_id",
+          rawMsgs.map((m) => m.id)
+        );
+      for (const row of fbRows ?? []) {
+        if (row.rating === "up" || row.rating === "down") {
+          feedbackMap[row.message_id as string] = row.rating;
+        }
+      }
+    }
+
     return NextResponse.json({
       conversation: convRes.data,
-      messages: msgRes.data ?? [],
+      messages: rawMsgs.map((m) => ({
+        ...m,
+        feedback: feedbackMap[m.id] ?? null,
+      })),
       proposals: propRes.data ?? [],
     });
   } catch (err) {

@@ -16,7 +16,11 @@ import {
   PanelLeft,
   Paperclip,
   Plus,
+  RotateCcw,
   Sparkles,
+  Square,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Upload,
   Volume2,
@@ -69,6 +73,9 @@ type UIMessage = {
   module: string;
   content: string;
   widgets?: ChatWidget[];
+  feedback?: "up" | "down" | null;
+  failed?: boolean;
+  retryPrompt?: string;
 };
 
 type ChatWorkspaceProps = {
@@ -242,11 +249,28 @@ export function ChatWorkspace({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mobileHistoryBtnRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
   const localMsgCounterRef = useRef(0);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, proposals, streaming]);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    drawerCloseBtnRef.current?.focus();
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+        mobileHistoryBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [drawerOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -280,7 +304,7 @@ export function ChatWorkspace({
       }
       setActiveConversationId(id);
       setMessages(
-        (json.messages as ChatMessage[]).map((m) => ({
+        (json.messages as Array<ChatMessage & { feedback?: "up" | "down" | null }>).map((m) => ({
           id: m.id,
           role: m.role,
           module: m.module,
@@ -288,6 +312,7 @@ export function ChatWorkspace({
           widgets: Array.isArray(m.metadata?.widgets)
             ? (m.metadata.widgets as ChatWidget[])
             : undefined,
+          feedback: m.feedback ?? null,
         }))
       );
       setProposals(json.proposals ?? []);
@@ -381,8 +406,9 @@ export function ChatWorkspace({
   async function handleFileAttached(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || uploadingFile || streaming) return;
+    if (!file || inFlightRef.current || uploadingFile || streaming) return;
 
+    inFlightRef.current = true;
     setUploadingFile(true);
     setError(null);
 
@@ -454,13 +480,52 @@ export function ChatWorkspace({
       setError("Network error while uploading resume.");
       setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
     } finally {
+      inFlightRef.current = false;
       setUploadingFile(false);
     }
   }
 
-  async function sendMessage(textToSend?: string) {
+  function stopGeneration() {
+    abortControllerRef.current?.abort();
+  }
+
+  async function submitFeedback(messageId: string, nextRating: "up" | "down") {
+    const current = messages.find((m) => m.id === messageId)?.feedback ?? null;
+    const resolved: "up" | "down" | null = current === nextRating ? null : nextRating;
+
+    setMessages((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, feedback: resolved } : m))
+    );
+
+    try {
+      if (resolved === null) {
+        await fetch("/api/chat/feedback", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messageId }),
+        });
+      } else {
+        const res = await fetch("/api/chat/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messageId, rating: resolved }),
+        });
+        if (!res.ok) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, feedback: current } : m))
+          );
+        }
+      }
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, feedback: current } : m))
+      );
+    }
+  }
+
+  async function sendMessage(textToSend?: string, retryFailedMessageId?: string) {
     const text = (textToSend ?? input).trim();
-    if (!text || streaming || uploadingFile) return;
+    if (!text || inFlightRef.current || streaming || uploadingFile) return;
 
     if (text.length > MAX_CHAT_MESSAGE_CHARS) {
       setError(
@@ -474,27 +539,43 @@ export function ChatWorkspace({
       setRecording(false);
     }
 
+    inFlightRef.current = true;
     const activeVoiceMetrics = voiceMetrics;
     setError(null);
     if (!textToSend) setInput("");
     setVoiceMetrics(null);
     setStreaming(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     localMsgCounterRef.current += 1;
     const seq = localMsgCounterRef.current;
     const tempUserId = `user-${seq}`;
     const tempAssistantId = `assistant-${seq}`;
 
-    setMessages((prev) => [
-      ...prev,
-      { id: tempUserId, role: "user", module: "general", content: text },
-      { id: tempAssistantId, role: "assistant", module: "general", content: "", widgets: [] },
-    ]);
+    setMessages((prev) => {
+      const base = retryFailedMessageId
+        ? prev.filter((m) => m.id !== retryFailedMessageId)
+        : prev;
+      const items: UIMessage[] = retryFailedMessageId
+        ? [
+            ...base,
+            { id: tempAssistantId, role: "assistant", module: "general", content: "", widgets: [] },
+          ]
+        : [
+            ...base,
+            { id: tempUserId, role: "user", module: "general", content: text },
+            { id: tempAssistantId, role: "assistant", module: "general", content: "", widgets: [] },
+          ];
+      return items;
+    });
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           conversationId: activeConversationId,
           message: text,
@@ -504,19 +585,30 @@ export function ChatWorkspace({
 
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
-        setError(
-          errJson?.error ?? "Could not send message. Please check your connection and try again."
+        const msg =
+          errJson?.error ?? "Could not send message. Please check your connection and try again.";
+        setError(msg);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAssistantId
+              ? { ...m, content: msg, failed: true, retryPrompt: text }
+              : m
+          )
         );
-        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
-        setStreaming(false);
         return;
       }
 
       const reader = res.body?.getReader();
       if (!reader) {
-        setError("Streaming response was interrupted. Please try again.");
-        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
-        setStreaming(false);
+        const msg = "Streaming response was interrupted. Please try again.";
+        setError(msg);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAssistantId
+              ? { ...m, content: msg, failed: true, retryPrompt: text }
+              : m
+          )
+        );
         return;
       }
 
@@ -592,10 +684,18 @@ export function ChatWorkspace({
               )
             );
           } else if (parsed.type === "error") {
-            setError(parsed.message ?? "AI response failed. Please try again.");
+            const msg = parsed.message ?? "AI response failed. Please try again.";
+            setError(msg);
             setMessages((prev) =>
-              prev.filter(
-                (m) => !(m.id === tempAssistantId && m.content.trim() === "")
+              prev.map((m) =>
+                m.id === tempAssistantId
+                  ? {
+                      ...m,
+                      content: m.content.trim() || msg,
+                      failed: true,
+                      retryPrompt: text,
+                    }
+                  : m
               )
             );
           }
@@ -605,13 +705,31 @@ export function ChatWorkspace({
       if (resolvedConvId) {
         await refreshConversations();
       }
-    } catch {
-      setError("Network error while waiting for reply. Please try again.");
-      setMessages((prev) =>
-        prev.filter((m) => !(m.id === tempAssistantId && m.content.trim() === ""))
-      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAssistantId && m.content.trim() === ""
+              ? { ...m, content: "Generation stopped.", failed: true, retryPrompt: text }
+              : m
+          )
+        );
+      } else {
+        const msg = "Network error while waiting for reply. Please try again.";
+        setError(msg);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAssistantId
+              ? { ...m, content: msg, failed: true, retryPrompt: text }
+              : m
+          )
+        );
+      }
     } finally {
+      abortControllerRef.current = null;
+      inFlightRef.current = false;
       setStreaming(false);
+      textareaRef.current?.focus();
     }
   }
 
@@ -713,9 +831,13 @@ export function ChatWorkspace({
             <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
               <span className="text-sm font-semibold">Recent chats</span>
               <button
+                ref={drawerCloseBtnRef}
                 type="button"
                 aria-label="Close chats drawer"
-                onClick={() => setDrawerOpen(false)}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  mobileHistoryBtnRef.current?.focus();
+                }}
                 className="rounded-lg p-1 hover:bg-[var(--surface-muted)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -784,9 +906,11 @@ export function ChatWorkspace({
               <PanelLeft className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
+              ref={mobileHistoryBtnRef}
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open chat history"
+              aria-expanded={drawerOpen}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)] md:hidden"
             >
               <History className="h-4 w-4" aria-hidden="true" />
@@ -811,7 +935,13 @@ export function ChatWorkspace({
         </div>
 
         {/* Messages Area */}
-        <div className="chat-scroll flex-1 overflow-y-auto">
+        <div
+          className="chat-scroll flex-1 overflow-y-auto"
+          role="log"
+          aria-live="polite"
+          aria-busy={streaming}
+          aria-label="Conversation messages"
+        >
           <div
             className={`mx-auto flex w-full max-w-3xl flex-col px-4 sm:px-6 ${
               messages.length === 0 ? "min-h-full justify-center py-6" : "py-4 pb-6"
@@ -913,7 +1043,7 @@ export function ChatWorkspace({
                           </div>
                         ) : null}
 
-                        {msg.content ? (
+                        {msg.content && !msg.failed ? (
                           <div className="flex items-center gap-1 pt-0.5">
                             <CopyButton text={msg.content} />
                             <button
@@ -925,10 +1055,56 @@ export function ChatWorkspace({
                             >
                               <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
+                            {/^[0-9a-f-]{36}$/i.test(msg.id) ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void submitFeedback(msg.id, "up")}
+                                  aria-label="Helpful reply"
+                                  aria-pressed={msg.feedback === "up"}
+                                  title="Helpful"
+                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+                                    msg.feedback === "up"
+                                      ? "bg-[var(--accent)]/15 text-[var(--accent)]"
+                                      : "text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+                                  }`}
+                                >
+                                  <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void submitFeedback(msg.id, "down")}
+                                  aria-label="Not helpful reply"
+                                  aria-pressed={msg.feedback === "down"}
+                                  title="Not helpful"
+                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
+                                    msg.feedback === "down"
+                                      ? "bg-[var(--danger)]/15 text-[var(--danger)]"
+                                      : "text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+                                  }`}
+                                >
+                                  <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              </>
+                            ) : null}
                           </div>
                         ) : null}
 
-                        {isLastAssistant ? (
+                        {msg.failed && msg.retryPrompt ? (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              disabled={streaming}
+                              onClick={() => void sendMessage(msg.retryPrompt, msg.id)}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11px] font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                              <span>Retry</span>
+                            </button>
+                          </div>
+                        ) : null}
+
+                        {isLastAssistant && !msg.failed ? (
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {followUps.map((chip) => (
                               <button
@@ -1079,14 +1255,26 @@ export function ChatWorkspace({
                         {MAX_CHAT_MESSAGE_CHARS.toLocaleString()}
                       </span>
                     ) : null}
-                    <button
-                      type="submit"
-                      disabled={!canSend}
-                      aria-label="Send message"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
-                    >
-                      <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                    {streaming ? (
+                      <button
+                        type="button"
+                        onClick={stopGeneration}
+                        aria-label="Stop generating"
+                        title="Stop response"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg)] transition-opacity hover:opacity-85"
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={!canSend}
+                        aria-label="Send message"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
