@@ -4,14 +4,21 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  ArrowUp,
+  Briefcase,
+  Check,
+  ClipboardList,
+  Copy,
+  GraduationCap,
   History,
   Mic,
   MicOff,
+  PanelLeft,
   Paperclip,
   Plus,
-  Send,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from "lucide-react";
@@ -30,6 +37,7 @@ import type {
 } from "@/lib/types/domain";
 import { ProposalCard } from "@/components/ProposalCard";
 import { ChatWidgetRenderer } from "@/components/ChatCards";
+import { MarkdownText } from "@/components/MarkdownText";
 
 type SpeechRecognitionEventLike = {
   results: ArrayLike<ArrayLike<{ transcript: string }>>;
@@ -86,6 +94,120 @@ const EXTRA_CHAT_CHIPS = [
   },
 ] as const;
 
+const SUGGESTION_ICONS = [
+  Sparkles,
+  Briefcase,
+  Mic,
+  GraduationCap,
+  ClipboardList,
+  Volume2,
+  Sparkles,
+] as const;
+
+const FOLLOWUP_CHIPS_BY_MODULE: Record<
+  OrchestratorModule,
+  Array<{ label: string; prompt: string }>
+> = {
+  general: [
+    { label: "Improve my resume", prompt: "Help me review or build my fresher resume step by step." },
+    { label: "Find fresher jobs", prompt: "Recommend fresher jobs and internships matching my profile." },
+    { label: "Mock interview", prompt: "Start a mock fresher interview with me one question at a time." },
+  ],
+  profile: [
+    { label: "Build my resume", prompt: "Create a clean resume version from my saved profile." },
+    { label: "Find matching jobs", prompt: "Search fresher jobs and internships that match my profile." },
+    { label: "What should I learn?", prompt: "Create a personalized learning roadmap based on my profile." },
+  ],
+  resume: [
+    { label: "Check ATS vs Job Description", prompt: "I want to compare my resume against a job description for ATS match." },
+    { label: "Rewrite weak bullets", prompt: "Help me rewrite my resume points into stronger achievement bullets." },
+    { label: "Create PDF/DOCX resume", prompt: "Create an exportable resume from my profile right now." },
+  ],
+  jobs: [
+    { label: "Compare top 2 roles", prompt: "Compare my top recommended jobs side by side and show skill gaps." },
+    { label: "Draft cover note", prompt: "Draft a tailored application cover note for the best matching job." },
+    { label: "Practice interview for this", prompt: "Give me a mock interview question for the top matching role." },
+  ],
+  career: [
+    { label: "Take a skill test", prompt: "Create a 5-question practice assessment on my target skills." },
+    { label: "Suggest a project", prompt: "Suggest 2 practical portfolio projects to close my skill gaps." },
+    { label: "Find matching roles", prompt: "Find fresher jobs or internships aligned with this career path." },
+  ],
+  interview: [
+    { label: "Next interview question", prompt: "Ask me the next interview question and score my answer." },
+    { label: "Practice self-introduction", prompt: "Help me practice a 60-second fresher self-introduction." },
+    { label: "Check my resume bullets", prompt: "Review which projects on my resume I should highlight in interviews." },
+  ],
+  communication: [
+    { label: "Recruiter call role-play", prompt: "Role-play a recruiter screening call with me in simple English." },
+    { label: "Salary discussion phrases", prompt: "Teach me polite ways for a fresher to discuss salary or stipend." },
+    { label: "Mock HR interview", prompt: "Switch to a mock HR interview and evaluate my answers." },
+  ],
+  assessment: [
+    { label: "Explain my weak topics", prompt: "Show a quick study plan for the topics I need to improve." },
+    { label: "Try a harder test", prompt: "Give me another 5-question practice quiz at intermediate level." },
+    { label: "Suggest a mini project", prompt: "Recommend a hands-on project to practice these skills." },
+  ],
+  experience: [
+    { label: "How to document this on resume", prompt: "Turn my project work into clean resume bullet points." },
+    { label: "Find internships & tasks", prompt: "Show matching internships and assignments I can apply for." },
+    { label: "Mock interview on projects", prompt: "Ask me technical interview questions about my projects." },
+  ],
+};
+
+function AssistantAvatar({ small = false }: { small?: boolean }) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] text-[var(--accent-text)] shadow-sm ${
+        small ? "h-7 w-7" : "h-8 w-8"
+      }`}
+      aria-hidden="true"
+    >
+      <Sparkles className={small ? "h-3.5 w-3.5" : "h-4 w-4"} />
+    </span>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      aria-label={copied ? "Copied" : "Copy reply"}
+      title={copied ? "Copied" : "Copy reply"}
+      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+    >
+      {copied ? (
+        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
+function TypingDots() {
+  return (
+    <span className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
+      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+    </span>
+  );
+}
+
 export function ChatWorkspace({
   initialConversations,
   initialMessages,
@@ -106,6 +228,7 @@ export function ChatWorkspace({
   const [loadingThread, setLoadingThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   // Voice mic + estimated WPM/fillers
   const [recording, setRecording] = useState(false);
@@ -118,11 +241,19 @@ export function ChatWorkspace({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const localMsgCounterRef = useRef(0);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, proposals, streaming]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
 
   async function refreshConversations() {
     try {
@@ -174,6 +305,7 @@ export function ChatWorkspace({
     setError(null);
     setVoiceMetrics(null);
     setDrawerOpen(false);
+    textareaRef.current?.focus();
   }
 
   async function deleteConversation(id: string) {
@@ -491,401 +623,480 @@ export function ChatWorkspace({
   }
 
   const remainingChars = MAX_CHAT_MESSAGE_CHARS - input.length;
+  const activeConversation = conversations.find((c) => c.id === activeConversationId);
+  const canSend = !streaming && !uploadingFile && input.trim().length > 0 && remainingChars >= 0;
 
   return (
-    <div className="flex h-[calc(100vh-7.5rem)] md:h-[calc(100vh-4.5rem)] gap-4 px-2 sm:px-6 pt-3">
-      {/* Desktop Conversation Sidebar */}
-      <aside className="hidden md:flex w-64 shrink-0 flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-        <div className="p-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-            Chats
-          </span>
-          <button
-            type="button"
-            onClick={startNewChat}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>New</span>
-          </button>
-        </div>
+    <div className="flex flex-1 min-h-0 w-full bg-[var(--bg)]">
+      {/* Desktop Collapsible Conversation Sidebar */}
+      {sidebarOpen ? (
+        <aside className="hidden md:flex w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
+          <div className="p-3 pb-2">
+            <button
+              type="button"
+              onClick={startNewChat}
+              className="flex w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>New chat</span>
+            </button>
+          </div>
 
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {conversations.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)] p-3 text-center">
-              Your recent chats will appear here.
-            </p>
-          ) : (
-            conversations.map((conv) => {
-              const active = conv.id === activeConversationId;
-              return (
-                <div
-                  key={conv.id}
-                  className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition-colors ${
-                    active
-                      ? "bg-[var(--surface-muted)] font-semibold"
-                      : "hover:bg-[var(--surface-muted)]/60"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectConversation(conv.id)}
-                    className="flex-1 text-left truncate"
-                    title={conv.title}
+          <div className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Chats
+          </div>
+
+          <div className="chat-scroll flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+            {conversations.length === 0 ? (
+              <p className="px-3 py-4 text-xs text-[var(--text-muted)]">
+                Your conversations will appear here.
+              </p>
+            ) : (
+              conversations.map((conv) => {
+                const active = conv.id === activeConversationId;
+                return (
+                  <div
+                    key={conv.id}
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+                      active
+                        ? "bg-[var(--surface-muted)] font-medium text-[var(--text)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--surface-muted)]/60 hover:text-[var(--text)]"
+                    }`}
                   >
-                    {conv.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete chat ${conv.title}`}
-                    onClick={() => deleteConversation(conv.id)}
-                    className="opacity-70 hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--danger)] p-1"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
+                    <button
+                      type="button"
+                      onClick={() => selectConversation(conv.id)}
+                      className="flex-1 truncate text-left"
+                      title={conv.title}
+                    >
+                      {conv.title}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete chat ${conv.title}`}
+                      onClick={() => deleteConversation(conv.id)}
+                      className="rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:text-[var(--danger)] group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="border-t border-[var(--border)] px-3 py-2.5">
+            <Link
+              href="/settings"
+              className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)]"
+            >
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+              <span>Language: {preferredLanguageLabel}</span>
+            </Link>
+          </div>
+        </aside>
+      ) : null}
 
       {/* Mobile Drawer */}
       {drawerOpen ? (
         <div
-          className="md:hidden fixed inset-0 z-40 bg-black/50 flex"
+          className="md:hidden fixed inset-0 z-40 flex bg-black/50"
           role="dialog"
           aria-modal="true"
           aria-label="Recent chats"
+          onClick={() => setDrawerOpen(false)}
         >
-          <div className="w-72 max-w-[85vw] bg-[var(--surface)] h-full flex flex-col border-r border-[var(--border)]">
-            <div className="p-3 border-b border-[var(--border)] flex items-center justify-between">
-              <span className="text-sm font-semibold">Recent Chats</span>
+          <div
+            className="flex h-full w-72 max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--surface)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
+              <span className="text-sm font-semibold">Recent chats</span>
               <button
                 type="button"
                 aria-label="Close chats drawer"
                 onClick={() => setDrawerOpen(false)}
-                className="p-1 rounded-lg hover:bg-[var(--surface-muted)]"
+                className="rounded-lg p-1 hover:bg-[var(--surface-muted)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="p-2 border-b border-[var(--border)]">
+            <div className="border-b border-[var(--border)] p-2">
               <button
                 type="button"
                 onClick={startNewChat}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-text)]"
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm font-medium transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Start New Chat</span>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>New chat</span>
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {conversations.map((conv) => (
-                <div
-                  key={conv.id}
-                  className={`flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs ${
-                    conv.id === activeConversationId
-                      ? "bg-[var(--surface-muted)] font-semibold"
-                      : ""
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectConversation(conv.id)}
-                    className="flex-1 text-left truncate"
+            <div className="chat-scroll flex-1 space-y-0.5 overflow-y-auto p-2">
+              {conversations.length === 0 ? (
+                <p className="px-3 py-4 text-xs text-[var(--text-muted)]">
+                  Your recent chats will appear here.
+                </p>
+              ) : (
+                conversations.map((conv) => (
+                  <div
+                    key={conv.id}
+                    className={`flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 text-[13px] ${
+                      conv.id === activeConversationId
+                        ? "bg-[var(--surface-muted)] font-medium"
+                        : "text-[var(--text-muted)]"
+                    }`}
                   >
-                    {conv.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete chat ${conv.title}`}
-                    onClick={() => deleteConversation(conv.id)}
-                    className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      onClick={() => selectConversation(conv.id)}
+                      className="flex-1 truncate text-left"
+                    >
+                      {conv.title}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete chat ${conv.title}`}
+                      onClick={() => deleteConversation(conv.id)}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
       ) : null}
 
-      {/* Main Single-Screen Chatbot Panel */}
-      <section className="flex-1 min-w-0 flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-        {/* Chat Subheader */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 sm:px-4 py-2.5">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* Chat Panel */}
+      <section className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+        {/* Minimal Chatbot Top Bar */}
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-3 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+              title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+              className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+            >
+              <PanelLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open chat history"
-              className="md:hidden inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-xs font-medium"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)] md:hidden"
             >
-              <History className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Chats</span>
+              <History className="h-4 w-4" aria-hidden="true" />
             </button>
-            <span className="text-sm font-semibold truncate">
-              Candidate AI Career Manager
+            <span className="truncate text-sm font-medium text-[var(--text-muted)]">
+              {activeConversation?.title ?? "Candidate AI"}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              href="/settings"
-              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] underline"
-            >
-              {preferredLanguageLabel}
-            </Link>
-            <button
-              type="button"
-              onClick={startNewChat}
-              className="md:hidden inline-flex items-center gap-1 rounded-lg bg-[var(--surface-muted)] px-2 py-1 text-xs font-medium"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>New</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={startNewChat}
+            aria-label="New chat"
+            title="Start a new chat"
+            className={`inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] ${
+              sidebarOpen ? "md:hidden" : ""
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>New chat</span>
+          </button>
         </div>
 
         {/* Messages Area */}
-        <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4">
-          {loadingThread ? (
-            <div className="text-center text-sm text-[var(--text-muted)] py-8">
-              Loading conversation...
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="max-w-lg mx-auto py-4 sm:py-8 space-y-5">
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-4 sm:p-5 space-y-2">
-                <div className="flex items-center gap-2 font-semibold text-sm">
-                  <Sparkles className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                  <span>Vanakkam! Welcome to Candidate AI</span>
-                </div>
-                <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
-                  Everything happens right here in this chat: upload your resume (paperclip),
-                  practice interviews or spoken English (mic), match fresher jobs, build learning
-                  roadmaps, take skill tests, or update your{" "}
-                  <Link href="/profile" className="underline font-medium text-[var(--accent)]">
-                    Candidate Profile
-                  </Link>
-                  .
-                </p>
+        <div className="chat-scroll flex-1 overflow-y-auto">
+          <div
+            className={`mx-auto flex w-full max-w-3xl flex-col px-4 sm:px-6 ${
+              messages.length === 0 ? "min-h-full justify-center py-6" : "py-4 pb-6"
+            }`}
+          >
+            {loadingThread ? (
+              <div className="flex items-center justify-center gap-2 py-16 text-sm text-[var(--text-muted)]">
+                <TypingDots />
+                <span>Loading conversation…</span>
               </div>
-
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-[var(--text-muted)]">
-                  Try a quick action:
+            ) : messages.length === 0 ? (
+              <div className="mx-auto flex w-full max-w-xl flex-col items-center text-center">
+                <AssistantAvatar />
+                <h1 className="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">
+                  How can I help with your career?
+                </h1>
+                <p className="mt-1.5 max-w-md text-xs sm:text-sm text-[var(--text-muted)]">
+                  Vanakkam! Ask me anything about your resume, fresher jobs, mock interviews, or
+                  skills.
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {[...QUICK_ACTION_CHIPS, ...EXTRA_CHAT_CHIPS].map((chip) => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      disabled={streaming}
-                      onClick={() => void sendMessage(chip.prompt)}
-                      className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-xs font-medium hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors text-left"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            messages.map((msg) => {
-              const isUser = msg.role === "user";
-              const modKey = (msg.module in MODULE_METADATA
-                ? msg.module
-                : "general") as OrchestratorModule;
-              const modLabel = MODULE_METADATA[modKey].label;
 
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex flex-col ${isUser ? "items-end" : "items-start"} space-y-2`}
-                >
-                  {!isUser ? (
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                        {modLabel}
-                      </span>
-                      {msg.content ? (
-                        <button
-                          type="button"
-                          onClick={() => speakText(msg.content)}
-                          aria-label="Listen to reply"
-                          title="Listen (Text-to-Speech)"
-                          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)]"
-                        >
-                          <Volume2 className="h-3 w-3" aria-hidden="true" />
-                          <span>Listen</span>
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  <div
-                    className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                      isUser
-                        ? "bg-[var(--accent)] text-[var(--accent-text)]"
-                        : "border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]"
-                    }`}
-                  >
-                    {msg.content ? (
-                      msg.content
-                    ) : (
-                      <span className="text-[var(--text-muted)] animate-pulse">
-                        Thinking...
-                      </span>
-                    )}
-                  </div>
-
-                  {!isUser && msg.widgets && msg.widgets.length > 0 ? (
-                    <div className="w-full max-w-[96%] sm:max-w-[86%] space-y-2">
-                      {msg.widgets.map((w, wIdx) => (
-                        <ChatWidgetRenderer key={`${msg.id}-w-${wIdx}`} widget={w} />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })
-          )}
-
-          {proposals.length > 0 ? (
-            <div className="space-y-2 pt-1">
-              {proposals.map((prop) => (
-                <ProposalCard
-                  key={prop.id}
-                  proposal={prop}
-                  onResolved={(updated) => {
-                    setProposals((prev) =>
-                      prev.map((p) => (p.id === updated.id ? updated : p))
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  {[...QUICK_ACTION_CHIPS, ...EXTRA_CHAT_CHIPS].map((chip, idx) => {
+                    const Icon = SUGGESTION_ICONS[idx] ?? Sparkles;
+                    return (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        disabled={streaming}
+                        onClick={() => void sendMessage(chip.prompt)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--text)] shadow-xs transition-all hover:-translate-y-px hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                      >
+                        <Icon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                        <span>{chip.label}</span>
+                      </button>
                     );
-                  }}
-                />
-              ))}
-            </div>
-          ) : null}
+                  })}
+                  <button
+                    type="button"
+                    disabled={streaming || uploadingFile}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--accent)]/60 bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--accent)] transition-all hover:-translate-y-px hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{uploadingFile ? "Uploading…" : "Upload resume"}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {messages.map((msg, msgIdx) => {
+                  const isUser = msg.role === "user";
+                  const modKey = (msg.module in MODULE_METADATA
+                    ? msg.module
+                    : "general") as OrchestratorModule;
+                  const modLabel = MODULE_METADATA[modKey].label;
+                  const isLastAssistant =
+                    !isUser &&
+                    !streaming &&
+                    msgIdx === messages.length - 1 &&
+                    msg.content.length > 0;
+                  const followUps =
+                    FOLLOWUP_CHIPS_BY_MODULE[modKey] ?? FOLLOWUP_CHIPS_BY_MODULE.general;
 
-          <div ref={bottomRef} />
+                  if (isUser) {
+                    return (
+                      <div key={msg.id} className="flex justify-end">
+                        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[var(--accent)] px-4 py-2.5 text-sm leading-relaxed text-[var(--accent-text)] shadow-sm">
+                          {msg.content}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={msg.id} className="flex gap-3">
+                      <AssistantAvatar />
+                      <div className="min-w-0 flex-1 space-y-2 pt-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13px] font-semibold">Candidate AI</span>
+                          <span className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-px text-[10px] font-medium text-[var(--text-muted)]">
+                            {modLabel}
+                          </span>
+                        </div>
+
+                        <div className="text-sm text-[var(--text)]">
+                          {msg.content ? (
+                            <MarkdownText content={msg.content} />
+                          ) : (
+                            <TypingDots />
+                          )}
+                        </div>
+
+                        {msg.widgets && msg.widgets.length > 0 ? (
+                          <div className="space-y-2 pt-1">
+                            {msg.widgets.map((w, wIdx) => (
+                              <ChatWidgetRenderer key={`${msg.id}-w-${wIdx}`} widget={w} />
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {msg.content ? (
+                          <div className="flex items-center gap-1 pt-0.5">
+                            <CopyButton text={msg.content} />
+                            <button
+                              type="button"
+                              onClick={() => speakText(msg.content)}
+                              aria-label="Listen to reply"
+                              title="Listen (Text-to-Speech)"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : null}
+
+                        {isLastAssistant ? (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {followUps.map((chip) => (
+                              <button
+                                key={chip.label}
+                                type="button"
+                                onClick={() => void sendMessage(chip.prompt)}
+                                className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                              >
+                                {chip.label}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {proposals.length > 0 ? (
+              <div className="mt-5 space-y-2">
+                {proposals.map((prop) => (
+                  <ProposalCard
+                    key={prop.id}
+                    proposal={prop}
+                    onResolved={(updated) => {
+                      setProposals((prev) =>
+                        prev.map((p) => (p.id === updated.id ? updated : p))
+                      );
+                    }}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            <div ref={bottomRef} />
+          </div>
         </div>
 
-        {/* Error Banner */}
-        {error ? (
-          <div
-            role="alert"
-            className="mx-3 sm:mx-4 mb-2 flex items-start gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span className="flex-1">{error}</span>
-          </div>
-        ) : null}
-
-        {/* Voice Metrics Estimate Banner */}
-        {voiceMetrics ? (
-          <div className="mx-3 sm:mx-4 mb-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-            Voice estimate (~{voiceMetrics.wpmEstimate} WPM · {voiceMetrics.fillerCount} filler
-            words) — estimated via browser speech-to-text, not an official score.
-          </div>
-        ) : null}
-
-        {/* Quick Chips Bar when conversation active */}
-        {messages.length > 0 ? (
-          <div className="px-3 sm:px-4 pb-2 flex gap-1.5 overflow-x-auto">
-            {QUICK_ACTION_CHIPS.map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                disabled={streaming}
-                onClick={() => void sendMessage(chip.prompt)}
-                className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+        {/* Composer */}
+        <div className="shrink-0 px-3 pb-3 pt-1 sm:px-6 sm:pb-4">
+          <div className="mx-auto w-full max-w-3xl space-y-1.5">
+            {error ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]"
               >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{error}</span>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                  className="rounded p-0.5 hover:bg-[var(--danger)]/10"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
 
-        {/* Composer with Resume Upload Paperclip + Voice Mic */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sendMessage();
-          }}
-          className="border-t border-[var(--border)] p-2.5 sm:p-3 bg-[var(--surface)]"
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.txt"
-            onChange={handleFileAttached}
-            className="hidden"
-            aria-label="Upload resume file"
-          />
+            {voiceMetrics ? (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
+                Voice estimate (~{voiceMetrics.wpmEstimate} WPM · {voiceMetrics.fillerCount} filler
+                words) — estimated via browser speech-to-text, not an official score.
+              </div>
+            ) : null}
 
-          <div className="flex items-end gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              disabled={uploadingFile || streaming}
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Upload resume (PDF, DOCX, Image, TXT)"
-              title="Upload resume (PDF, DOCX, JPG, PNG, TXT)"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--surface-muted)] disabled:opacity-50"
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendMessage();
+              }}
             >
-              <Paperclip className="h-4 w-4" aria-hidden="true" />
-            </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.txt"
+                onChange={handleFileAttached}
+                className="hidden"
+                aria-label="Upload resume file"
+              />
 
-            <button
-              type="button"
-              disabled={streaming || uploadingFile}
-              onClick={toggleVoiceMic}
-              aria-label={recording ? "Stop voice input" : "Speak message"}
-              title={recording ? "Stop speaking" : "Speak via mic (WPM & filler estimate)"}
-              className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                recording
-                  ? "border-[var(--danger)] bg-[var(--danger)] text-white"
-                  : "border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--surface-muted)]"
-              }`}
-            >
-              {recording ? (
-                <MicOff className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <Mic className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
+              <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] shadow-md/5 transition-all focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15">
+                <label htmlFor="chat-input" className="sr-only">
+                  Message Candidate AI
+                </label>
+                <textarea
+                  id="chat-input"
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  disabled={streaming}
+                  placeholder="Ask Candidate AI anything…"
+                  className="max-h-40 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-sm leading-relaxed outline-none placeholder:text-[var(--text-muted)] disabled:opacity-60"
+                />
 
-            <label htmlFor="chat-input" className="sr-only">
-              Message Candidate AI
-            </label>
-            <textarea
-              id="chat-input"
-              rows={2}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={streaming}
-              placeholder="Ask anything: resume, jobs, mock interview, skills, projects..."
-              className="flex-1 min-w-0 resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={streaming || uploadingFile || input.trim().length === 0 || remainingChars < 0}
-              aria-label="Send message"
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors"
-            >
-              <Send className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">{streaming ? "Sending..." : "Send"}</span>
-            </button>
+                <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={uploadingFile || streaming}
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label="Upload resume (PDF, DOCX, Image, TXT)"
+                      title="Attach resume (PDF, DOCX, JPG, PNG, TXT)"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)] disabled:opacity-40"
+                    >
+                      <Paperclip className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={streaming || uploadingFile}
+                      onClick={toggleVoiceMic}
+                      aria-label={recording ? "Stop voice input" : "Speak message"}
+                      title={recording ? "Stop speaking" : "Speak via mic (WPM & filler estimate)"}
+                      className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                        recording
+                          ? "bg-[var(--danger)] text-white"
+                          : "text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {recording ? (
+                        <MicOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Mic className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                    {recording ? (
+                      <span className="ml-1 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--danger)]">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--danger)]" />
+                        Listening
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {input.length > 500 || remainingChars < 0 ? (
+                      <span
+                        className={`text-[10px] tabular-nums ${
+                          remainingChars < 0
+                            ? "font-semibold text-[var(--danger)]"
+                            : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {input.length.toLocaleString()} /{" "}
+                        {MAX_CHAT_MESSAGE_CHARS.toLocaleString()}
+                      </span>
+                    ) : null}
+                    <button
+                      type="submit"
+                      disabled={!canSend}
+                      aria-label="Send message"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <p className="mt-1.5 text-center text-[10px] text-[var(--text-muted)]">
+                Candidate AI can make mistakes — verify important details before applying.
+              </p>
+            </form>
           </div>
-          <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)] px-1">
-            <span>Paperclip: upload resume · Mic: speak</span>
-            <span className={remainingChars < 0 ? "text-[var(--danger)] font-semibold" : ""}>
-              {input.length.toLocaleString()} / {MAX_CHAT_MESSAGE_CHARS.toLocaleString()}
-            </span>
-          </div>
-        </form>
+        </div>
       </section>
     </div>
   );

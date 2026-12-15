@@ -42,11 +42,21 @@ export function AppShell({ children, planTier = "free", userLabel }: AppShellPro
     }
   }
 
+  const isChatHome = pathname === "/";
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg)] text-[var(--text)] overflow-x-hidden">
+    <div
+      className={`flex flex-col bg-[var(--bg)] text-[var(--text)] overflow-x-hidden ${
+        isChatHome ? "h-dvh overflow-hidden" : "min-h-screen"
+      }`}
+    >
       {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
+      <header className="sticky top-0 z-30 shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur">
+        <div
+          className={`mx-auto flex h-13 items-center justify-between gap-2 px-3 sm:px-5 ${
+            isChatHome ? "w-full" : "max-w-6xl"
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <Link
               href="/"
@@ -109,7 +119,11 @@ export function AppShell({ children, planTier = "free", userLabel }: AppShellPro
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full mx-auto max-w-6xl pb-20 md:pb-6">
+      <main
+        className={`flex flex-1 min-h-0 w-full flex-col ${
+          isChatHome ? "pb-15 md:pb-0 overflow-hidden" : "mx-auto max-w-6xl pb-20 md:pb-6"
+        }`}
+      >
         {children}
       </main>
 

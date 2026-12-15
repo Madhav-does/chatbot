@@ -165,7 +165,7 @@ export async function runOrchestratorTurn(params: {
     inputTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash",
   };
 
   // Step 1: Route via structured JSON + Zod validation (with 1 automatic retry in provider.ts)

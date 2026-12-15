@@ -1,4 +1,5 @@
 import "server-only";
+import { connection } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -11,6 +12,7 @@ export type AuthPageContext =
   | { configured: true; user: User; settings: UserSettings };
 
 export async function getAuthPageContext(): Promise<AuthPageContext> {
+  await connection();
   const { isConfigured } = getSupabasePublicConfig();
   if (!isConfigured) {
     return { configured: false, user: null, settings: null };

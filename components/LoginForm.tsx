@@ -27,12 +27,11 @@ export function LoginForm({ initialError }: { initialError?: string }) {
     return trimmed;
   }
 
-  async function handleSendOtp(e: React.FormEvent) {
-    e.preventDefault();
+  async function requestOtp() {
     setError(null);
     setInfo(null);
 
-    const raw = identifier.trim();
+    const raw = mode === "email" ? identifier.trim().toLowerCase() : identifier.trim();
     if (!raw) {
       setError(
         mode === "email"
@@ -60,9 +59,6 @@ export function LoginForm({ initialError }: { initialError?: string }) {
         mode === "email"
           ? await supabase.auth.signInWithOtp({
               email: raw,
-              options: {
-                emailRedirectTo: `${window.location.origin}/auth/callback`,
-              },
             })
           : await supabase.auth.signInWithOtp({ phone });
 
@@ -72,14 +68,13 @@ export function LoginForm({ initialError }: { initialError?: string }) {
         return;
       }
 
-      if (mode === "phone") {
-        setIdentifier(phone);
-      }
+      setIdentifier(mode === "phone" ? phone : raw);
+      setOtp("");
       setOtpSent(true);
       setInfo(
         mode === "email"
-          ? "We sent a 6-digit OTP code (or sign-in link) to your email. Enter the code below if shown."
-          : `We sent a 6-digit SMS OTP to ${phone}. Enter it below.`
+          ? `We sent an OTP verification code to ${raw}. Enter all 6 to 8 digits from the newest email.`
+          : `We sent an SMS OTP to ${phone}. Enter the digits below.`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send OTP. Please try again.");
@@ -88,13 +83,18 @@ export function LoginForm({ initialError }: { initialError?: string }) {
     }
   }
 
+  async function handleSendOtp(e: React.FormEvent) {
+    e.preventDefault();
+    await requestOtp();
+  }
+
   async function handleVerifyOtp(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
     const token = otp.trim();
-    if (!/^\d{6}$/.test(token)) {
-      setError("Please enter the 6-digit code.");
+    if (!/^\d{6,8}$/.test(token)) {
+      setError("Please enter the full 6-to-8-digit OTP code from your email or SMS.");
       return;
     }
 
@@ -104,7 +104,7 @@ export function LoginForm({ initialError }: { initialError?: string }) {
       const { error: verifyErr } =
         mode === "email"
           ? await supabase.auth.verifyOtp({
-              email: identifier.trim(),
+              email: identifier.trim().toLowerCase(),
               token,
               type: "email",
             })
@@ -241,16 +241,16 @@ export function LoginForm({ initialError }: { initialError?: string }) {
 
               <div className="space-y-1.5">
                 <label htmlFor="otp-code" className="block text-xs font-medium">
-                  6-digit OTP code
+                  OTP code (6–8 digits)
                 </label>
                 <input
                   id="otp-code"
                   type="text"
                   inputMode="numeric"
-                  maxLength={6}
+                  maxLength={8}
                   value={otp}
                   onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                  placeholder="123456"
+                  placeholder="12345678"
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm tracking-widest font-mono"
                 />
               </div>
@@ -269,17 +269,27 @@ export function LoginForm({ initialError }: { initialError?: string }) {
                 >
                   {loading ? "Verifying..." : "Verify & Sign In"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpSent(false);
-                    setOtp("");
-                    setError(null);
-                  }}
-                  className="text-xs text-[var(--text-muted)] underline hover:text-[var(--text)] py-1"
-                >
-                  Use a different {mode === "email" ? "email" : "phone number"}
-                </button>
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void requestOtp()}
+                    className="text-xs text-[var(--accent)] underline hover:opacity-80 py-1 disabled:opacity-50"
+                  >
+                    Resend OTP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpSent(false);
+                      setOtp("");
+                      setError(null);
+                    }}
+                    className="text-xs text-[var(--text-muted)] underline hover:text-[var(--text)] py-1"
+                  >
+                    Use a different {mode === "email" ? "email" : "phone number"}
+                  </button>
+                </div>
               </div>
             </form>
           )}

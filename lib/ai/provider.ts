@@ -69,7 +69,8 @@ export class AIProviderError extends Error {
   }
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
+const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 function getGeminiClient(): { client: GoogleGenAI; model: string } {
   const apiKey = process.env.GEMINI_API_KEY?.trim() ?? "";
@@ -86,6 +87,27 @@ function getGeminiClient(): { client: GoogleGenAI; model: string } {
     client: new GoogleGenAI({ apiKey }),
     model,
   };
+}
+
+function isTransientModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /503|unavailable|high demand|overloaded|try again later|fetch failed/i.test(msg);
+}
+
+async function runWithModelFallback<T>(
+  primaryModel: string,
+  fn: (modelToUse: string) => Promise<T>
+): Promise<{ result: T; modelUsed: string }> {
+  try {
+    return { result: await fn(primaryModel), modelUsed: primaryModel };
+  } catch (err) {
+    if (!isTransientModelError(err)) {
+      throw err;
+    }
+    const backupModel =
+      primaryModel === DEFAULT_GEMINI_MODEL ? FALLBACK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
+    return { result: await fn(backupModel), modelUsed: backupModel };
+  }
 }
 
 function buildConversationInput(
@@ -153,6 +175,7 @@ function addUsage(a: AIUsage, b: AIUsage): AIUsage {
 function normalizeUpstreamError(err: unknown): AIProviderError {
   if (err instanceof AIProviderError) return err;
   const msg = err instanceof Error ? err.message : String(err);
+  console.error("[AIProvider] Upstream error:", msg);
   if (/api key|unauthorized|permission|401|403/i.test(msg)) {
     return new AIProviderError(
       "UPSTREAM_ERROR",
@@ -183,19 +206,21 @@ export async function generateText(
   const { client, model } = getGeminiClient();
 
   try {
-    const interaction = await client.interactions.create({
-      model,
-      system_instruction: options.systemInstruction,
-      input: buildConversationInput(options.history, options.prompt, options.attachments),
-      generation_config: {
-        temperature: options.temperature ?? 0.4,
-      },
-      store: false,
-    });
+    const { result: interaction, modelUsed } = await runWithModelFallback(model, (m) =>
+      client.interactions.create({
+        model: m,
+        system_instruction: options.systemInstruction,
+        input: buildConversationInput(options.history, options.prompt, options.attachments),
+        generation_config: {
+          temperature: options.temperature ?? 0.4,
+        },
+        store: false,
+      })
+    );
 
     return {
       text: interaction.output_text ?? "",
-      usage: mapUsage(interaction.usage, model),
+      usage: mapUsage(interaction.usage, modelUsed),
     };
   } catch (err) {
     throw normalizeUpstreamError(err);
@@ -232,21 +257,24 @@ export async function generateJSON<T>(
     );
 
     try {
-      const interaction = await client.interactions.create({
-        model,
-        system_instruction: options.systemInstruction,
-        input: promptInput,
-        response_format: {
-          mime_type: "application/json",
-          schema: jsonSchema,
-        },
-        generation_config: {
-          temperature: options.temperature ?? 0.2,
-        },
-        store: false,
-      });
+      const { result: interaction, modelUsed } = await runWithModelFallback(model, (m) =>
+        client.interactions.create({
+          model: m,
+          system_instruction: options.systemInstruction,
+          input: promptInput,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: jsonSchema,
+          },
+          generation_config: {
+            temperature: options.temperature ?? 0.2,
+          },
+          store: false,
+        })
+      );
 
-      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, model));
+      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, modelUsed));
       const rawText = stripJsonCodeFence(interaction.output_text ?? "");
       const parsedJson = JSON.parse(rawText);
       const validated = options.schema.safeParse(parsedJson);
@@ -282,23 +310,25 @@ export async function* streamText(
   const { client, model } = getGeminiClient();
 
   try {
-    const stream = await client.interactions.create({
-      model,
-      system_instruction: options.systemInstruction,
-      input: buildConversationInput(options.history, options.prompt),
-      generation_config: {
-        temperature: options.temperature ?? 0.5,
-      },
-      stream: true,
-      store: false,
-    });
+    const { result: stream, modelUsed } = await runWithModelFallback(model, (m) =>
+      client.interactions.create({
+        model: m,
+        system_instruction: options.systemInstruction,
+        input: buildConversationInput(options.history, options.prompt),
+        generation_config: {
+          temperature: options.temperature ?? 0.5,
+        },
+        stream: true,
+        store: false,
+      })
+    );
 
     let fullText = "";
     let usage: AIUsage = {
       inputTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
-      model,
+      model: modelUsed,
     };
 
     for await (const event of stream) {
@@ -309,7 +339,7 @@ export async function* streamText(
           yield { type: "delta", text: chunk };
         }
       } else if (event.event_type === "interaction.completed") {
-        usage = mapUsage(event.interaction?.usage, model);
+        usage = mapUsage(event.interaction?.usage, modelUsed);
       }
     }
 
@@ -346,18 +376,22 @@ export async function withTools(
   const toolsUsed: string[] = [];
 
   try {
-    let interaction = await client.interactions.create({
-      model,
-      system_instruction: options.systemInstruction,
-      input: buildConversationInput(options.history, options.prompt),
-      tools: toolDeclarations,
-      generation_config: {
-        temperature: options.temperature ?? 0.4,
-      },
-      store: true,
-    });
+    const initial = await runWithModelFallback(model, (m) =>
+      client.interactions.create({
+        model: m,
+        system_instruction: options.systemInstruction,
+        input: buildConversationInput(options.history, options.prompt),
+        tools: toolDeclarations,
+        generation_config: {
+          temperature: options.temperature ?? 0.4,
+        },
+        store: true,
+      })
+    );
+    let interaction = initial.result;
+    const activeModel = initial.modelUsed;
 
-    cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, model));
+    cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, activeModel));
 
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
       const steps = interaction.steps ?? [];
@@ -430,7 +464,7 @@ export async function withTools(
 
       // Re-specify system_instruction and tools on every turn per Interactions API scoping rules
       interaction = await client.interactions.create({
-        model,
+        model: activeModel,
         previous_interaction_id: interaction.id,
         system_instruction: options.systemInstruction,
         tools: toolDeclarations,
@@ -441,7 +475,7 @@ export async function withTools(
         store: true,
       });
 
-      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, model));
+      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, activeModel));
     }
 
     const finalText = interaction.output_text ?? "";

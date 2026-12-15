@@ -31,16 +31,23 @@ export async function POST(request: Request) {
 
     const { data, error } = await supabase
       .from("user_settings")
-      .update({
-        dpdp_consent_accepted: true,
-        dpdp_consent_accepted_at: new Date().toISOString(),
-      })
-      .eq("user_id", user.id)
+      .upsert(
+        {
+          user_id: user.id,
+          dpdp_consent_accepted: true,
+          dpdp_consent_accepted_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id" }
+      )
       .select("*")
       .single();
 
     if (error) {
-      return NextResponse.json({ error: "Could not save consent." }, { status: 500 });
+      const hint =
+        error.code === "42501"
+          ? "Database table permissions are missing. Run supabase/migrations/003_grants_fix.sql in Supabase SQL Editor."
+          : `Could not save consent (${error.message}).`;
+      return NextResponse.json({ error: hint }, { status: 500 });
     }
 
     return NextResponse.json({ settings: data });
