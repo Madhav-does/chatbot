@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildInterviewAnswerEvalPrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { InterviewTurnEvalSchema } from "@/lib/types/domain";
 
@@ -58,12 +58,7 @@ export async function POST(
       return NextResponse.json({ error: "Interview question not found." }, { status: 404 });
     }
 
-    const systemInstruction = [
-      "You are the Interview Coach evaluator for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Score the candidate's answer honestly (1-10) on clarity, relevance, and structure. List specific weak_flags if the answer is vague, incomplete, or off-topic. Provide a concrete better_structure template (using [brackets] for facts they should supply), and ask ONE logical follow_up_question based on their answer.",
-    ].join("\n\n");
+    const systemInstruction = buildInterviewAnswerEvalPrompt(language);
 
     const prompt = [
       `Role: ${session.target_role} (${session.mode})`,

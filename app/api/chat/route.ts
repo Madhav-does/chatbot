@@ -10,6 +10,7 @@ import {
   runOrchestratorTurn,
   type OrchestratorStreamEvent,
 } from "@/lib/ai/orchestrator";
+import { summarizeOlderTurnsIfNeeded } from "@/lib/ai/history";
 import type { LanguageCode } from "@/lib/constants";
 
 export async function POST(request: Request) {
@@ -81,10 +82,13 @@ export async function POST(request: Request) {
 
     // 5. Resolve or create conversation
     let conversationId = requestedConversationId ?? null;
+    let existingSummary = "";
+    let existingSummarizedCount = 0;
+
     if (conversationId) {
       const { data: existingConv } = await supabase
         .from("chat_conversations")
-        .select("id")
+        .select("*")
         .eq("id", conversationId)
         .eq("user_id", user.id)
         .maybeSingle();
@@ -95,6 +99,12 @@ export async function POST(request: Request) {
           { status: 404 }
         );
       }
+      existingSummary =
+        typeof existingConv.summary === "string" ? existingConv.summary : "";
+      existingSummarizedCount =
+        typeof existingConv.summarized_message_count === "number"
+          ? existingConv.summarized_message_count
+          : 0;
     } else {
       const shortTitle =
         message.length > 48 ? `${message.slice(0, 45).trim()}...` : message;
@@ -116,21 +126,42 @@ export async function POST(request: Request) {
       conversationId = newConv.id;
     }
 
-    // 6. Load recent conversation history before saving the new message
+    // 6. Load newest conversation turns (descending + reverse so long chats never lose recent context)
     const { data: historyRows } = await supabase
       .from("chat_messages")
       .select("role, content")
       .eq("conversation_id", conversationId)
       .eq("user_id", user.id)
-      .order("created_at", { ascending: true })
-      .limit(20);
+      .order("created_at", { ascending: false })
+      .limit(40);
 
-    const history: ChatTurn[] = (historyRows ?? [])
+    const orderedTurns: ChatTurn[] = (historyRows ?? [])
+      .reverse()
       .filter((r) => r.role === "user" || r.role === "assistant")
       .map((r) => ({
         role: r.role as "user" | "assistant",
         content: r.content,
       }));
+
+    const summarized = await summarizeOlderTurnsIfNeeded({
+      allTurns: orderedTurns,
+      existingSummary,
+      alreadySummarizedCount: existingSummarizedCount,
+      signal: request.signal,
+    });
+
+    if (summarized.didUpdateSummary) {
+      await supabase
+        .from("chat_conversations")
+        .update({
+          summary: summarized.summary,
+          summarized_message_count: summarized.summarizedCount,
+        })
+        .eq("id", conversationId)
+        .eq("user_id", user.id);
+    }
+
+    const history = summarized.recentHistory;
 
     // 7. Persist user message
     const { error: userMsgErr } = await supabase.from("chat_messages").insert({
@@ -166,18 +197,27 @@ export async function POST(request: Request) {
             conversationId: resolvedConversationId,
             userMessage: message,
             history,
+            conversationSummary: summarized.summary,
             language,
             voiceMetrics,
+            signal: request.signal,
             emit: sendEvent,
           });
         } catch (err) {
+          if (request.signal.aborted) {
+            return;
+          }
           const friendlyMessage =
             err instanceof AIProviderError
               ? err.message
               : "Something went wrong generating a response. Please try again.";
           sendEvent({ type: "error", message: friendlyMessage });
         } finally {
-          controller.close();
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by client abort
+          }
         }
       },
     });

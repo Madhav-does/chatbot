@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildSkillAssessmentEvaluatorPrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { AssessmentEvaluationSchema } from "@/lib/types/domain";
 
@@ -53,12 +53,7 @@ export async function POST(
     const questions = Array.isArray(assessment.questions) ? assessment.questions : [];
     const maxScore = Math.max(questions.length, 1);
 
-    const systemInstruction = [
-      "You are the Skill Assessment Evaluator for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      `Grade the candidate's answers honestly against the questions and rubrics. Score out of ${maxScore}. Identify real strengths, weaknesses, and specific improvement areas.`,
-    ].join("\n\n");
+    const systemInstruction = buildSkillAssessmentEvaluatorPrompt(language, maxScore);
 
     const prompt = [
       `Topic: ${assessment.topic} (${assessment.category}, ${assessment.difficulty})`,

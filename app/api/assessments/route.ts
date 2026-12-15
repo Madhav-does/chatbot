@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildSkillAssessmentGeneratorPrompt } from "@/lib/ai/prompts";
 import { formatProfileForPrompt, getFullCandidateProfile } from "@/lib/profile/service";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { AssessmentGeneratedSchema } from "@/lib/types/domain";
@@ -64,12 +64,7 @@ export async function POST(request: Request) {
     const profile = await getFullCandidateProfile(supabase, user.id);
     const profileSnapshot = formatProfileForPrompt(profile);
 
-    const systemInstruction = [
-      "You are the Skill Assessment Generator for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Generate a practical 5-question practice test tailored to the candidate's profile and chosen category/topic. Mix multiple-choice (4 options) and short practical questions. Include clear answer rubrics.",
-    ].join("\n\n");
+    const systemInstruction = buildSkillAssessmentGeneratorPrompt(language);
 
     const prompt = [
       `Category: ${parsed.data.category}`,

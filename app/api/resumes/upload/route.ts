@@ -3,7 +3,7 @@ import mammoth from "mammoth";
 import { MAX_TEXT_INPUT_CHARS, STORAGE_BUCKET } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON, type AIAttachment } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES } from "@/lib/ai/prompts";
+import { buildResumeParserPrompt } from "@/lib/ai/prompts";
 import { validateUploadedResumeFile } from "@/lib/security/file-validation";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { ResumeParsedOutputSchema } from "@/lib/types/domain";
@@ -100,12 +100,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const systemInstruction = [
-      "You are the Resume Parser for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      "Extract ONLY facts actually visible in the uploaded resume file. Do NOT invent employers, dates, percentages, or skills. Leave unknown fields empty or omit them.",
-      "Also populate profile_proposal with the extracted profile fields, education, skills, experiences, and projects so the candidate can confirm before saving to their master profile.",
-    ].join("\n\n");
+    const systemInstruction = buildResumeParserPrompt();
 
     const prompt = extractedPlainText
       ? `Parse this uploaded resume text into structured JSON:\n${wrapUntrustedInput("uploaded_resume", extractedPlainText)}`

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildExperienceEvaluatePrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { ExperienceEvalSchema } from "@/lib/types/domain";
 
@@ -51,12 +51,7 @@ export async function POST(
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
-    const systemInstruction = [
-      "You are the Project Evaluator for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Evaluate the candidate's submitted work strictly against the project's defined criteria. Do not invent features they did not mention. Write clean, honest portfolio documentation for them using ONLY what they actually built (with [brackets] for missing details).",
-    ].join("\n\n");
+    const systemInstruction = buildExperienceEvaluatePrompt(language);
 
     const prompt = [
       `Project: ${project.title}`,

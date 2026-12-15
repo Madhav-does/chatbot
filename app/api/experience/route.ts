@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildExperienceRecommendPrompt } from "@/lib/ai/prompts";
 import { formatProfileForPrompt, getFullCandidateProfile } from "@/lib/profile/service";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { jobSource } from "@/lib/jobs/source";
@@ -60,12 +60,7 @@ export async function POST(request: Request) {
     const profile = await getFullCandidateProfile(supabase, user.id);
     const profileSnapshot = formatProfileForPrompt(profile);
 
-    const systemInstruction = [
-      "You are the Experience Builder Coach for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Recommend 2-3 practical, portfolio-worthy hands-on projects suited to the candidate's real skills, goal, and chosen skill level. Define clear, checkable evaluation criteria and a short documentation outline for each project.",
-    ].join("\n\n");
+    const systemInstruction = buildExperienceRecommendPrompt(language);
 
     const prompt = [
       `Skill Level: ${parsed.data.skill_level}`,

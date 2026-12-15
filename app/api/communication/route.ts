@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildCommunicationCoachPrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { CommunicationFeedbackSchema, LanguageCodeSchema } from "@/lib/types/domain";
@@ -77,12 +77,7 @@ export async function POST(request: Request) {
 
     const feedbackLang = parsed.data.feedback_language ?? language;
 
-    const systemInstruction = [
-      "You are the Communication Coach for Candidate AI (spoken English & workplace communication for Indian freshers).",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(feedbackLang),
-      "Give honest, encouraging, practical feedback on clarity, tone, and grammar. Provide 1-3 improved English sentence rewrites from what the user actually said, 2-4 simple vocabulary tips, and one realistic next role-play prompt to continue practicing. Do NOT claim accurate pronunciation scoring.",
-    ].join("\n\n");
+    const systemInstruction = buildCommunicationCoachPrompt(feedbackLang);
 
     const prompt = [
       `Scenario: ${parsed.data.scenario}`,

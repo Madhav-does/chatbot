@@ -26,16 +26,19 @@ export type GenerateTextOptions = {
   history?: ChatTurn[];
   attachments?: AIAttachment[];
   temperature?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 export type GenerateJSONOptions<T> = GenerateTextOptions & {
   schema: z.ZodType<T>;
   schemaName?: string;
+  fallback?: T;
 };
 
 export type StreamChunk =
   | { type: "delta"; text: string }
-  | { type: "done"; text: string; usage: AIUsage };
+  | { type: "done"; text: string; usage: AIUsage; usedFallback?: boolean };
 
 export type ToolDefinition<TArgs = unknown, TResult = unknown> = {
   name: string;
@@ -56,21 +59,28 @@ export type WithToolsOptions = GenerateTextOptions & {
   onTextDelta?: (delta: string) => void;
 };
 
-export class AIProviderError extends Error {
-  readonly code: "MISSING_API_KEY" | "INVALID_JSON_OUTPUT" | "UPSTREAM_ERROR";
+export type AIProviderErrorCode =
+  | "MISSING_API_KEY"
+  | "QUOTA_EXCEEDED"
+  | "SAFETY_BLOCKED"
+  | "TIMEOUT"
+  | "INVALID_JSON_OUTPUT"
+  | "UPSTREAM_ERROR";
 
-  constructor(
-    code: "MISSING_API_KEY" | "INVALID_JSON_OUTPUT" | "UPSTREAM_ERROR",
-    message: string
-  ) {
+export class AIProviderError extends Error {
+  readonly code: AIProviderErrorCode;
+
+  constructor(code: AIProviderErrorCode, message: string) {
     super(message);
     this.name = "AIProviderError";
     this.code = code;
   }
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash";
+export const DEFAULT_AI_TIMEOUT_MS = 25_000;
+const MAX_TRANSIENT_RETRIES = 2;
 
 function getGeminiClient(): {
   client: GoogleGenAI;
@@ -97,23 +107,149 @@ function getGeminiClient(): {
   };
 }
 
-function isTransientModelError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /503|unavailable|high demand|overloaded|try again later|fetch failed/i.test(msg);
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof Error && err.name === "AbortError") ||
+    /aborted|abort/i.test(err instanceof Error ? err.message : String(err))
+  );
 }
 
-async function runWithModelFallback<T>(
-  primaryModel: string,
-  fn: (modelToUse: string) => Promise<T>,
-  fallbackModel = DEFAULT_FALLBACK_MODEL
-): Promise<{ result: T; modelUsed: string }> {
-  try {
-    return { result: await fn(primaryModel), modelUsed: primaryModel };
-  } catch (err) {
-    if (!isTransientModelError(err) || primaryModel === fallbackModel) {
-      throw err;
+function isSafetyErrorMessage(msg: string): boolean {
+  return /safety|prohibited|recitation|blocked_reason|harm_category|content policy/i.test(msg);
+}
+
+function isQuotaErrorMessage(msg: string): boolean {
+  return /resource_exhausted|quota exceeded|billing|free_tier|exceeded your current quota/i.test(
+    msg
+  );
+}
+
+function isTransientError(err: unknown): boolean {
+  if (err instanceof AIProviderError) {
+    return err.code === "TIMEOUT";
+  }
+  if (isAbortError(err)) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (isQuotaErrorMessage(msg) || isSafetyErrorMessage(msg)) return false;
+  return /429|500|502|503|504|unavailable|high demand|overloaded|try again later|fetch failed|econnreset|etimedout|rate limit/i.test(
+    msg
+  );
+}
+
+function computeBackoffDelayMs(attempt: number): number {
+  const base = 350 * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * 200);
+  return base + jitter;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
     }
-    return { result: await fn(fallbackModel), modelUsed: fallbackModel };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+
+  const racePromises: Array<Promise<T>> = [promise];
+
+  racePromises.push(
+    new Promise<T>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new AIProviderError(
+            "TIMEOUT",
+            "The AI took too long to respond. Please try sending your message again."
+          )
+        );
+      }, timeoutMs);
+
+      if (signal) {
+        onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    })
+  );
+
+  try {
+    return await Promise.race(racePromises);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function runWithRetryAndFallback<T>(params: {
+  primaryModel: string;
+  fallbackModel: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  skipBackoff?: boolean;
+  fn: (modelToUse: string) => Promise<T>;
+}): Promise<{ result: T; modelUsed: string; usedFallback: boolean }> {
+  const { primaryModel, fallbackModel, timeoutMs = DEFAULT_AI_TIMEOUT_MS, signal, fn } = params;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    try {
+      const result = await withTimeout(fn(primaryModel), timeoutMs, signal);
+      return { result, modelUsed: primaryModel, usedFallback: false };
+    } catch (err) {
+      lastError = err;
+      if (isAbortError(err) || !isTransientError(err)) {
+        throw err;
+      }
+      if (attempt < MAX_TRANSIENT_RETRIES) {
+        const delay = params.skipBackoff ? 0 : computeBackoffDelayMs(attempt);
+        await sleep(delay, signal);
+      }
+    }
+  }
+
+  if (fallbackModel && fallbackModel !== primaryModel) {
+    try {
+      const result = await withTimeout(fn(fallbackModel), timeoutMs, signal);
+      return { result, modelUsed: fallbackModel, usedFallback: true };
+    } catch (fallbackErr) {
+      lastError = fallbackErr;
+    }
+  }
+
+  throw lastError;
+}
+
+function assertNotSafetyBlocked(interaction: {
+  status?: string;
+  output_text?: string | null;
+  steps?: Array<{ type?: string }>;
+}): void {
+  if (interaction.status === "failed") {
+    throw new AIProviderError(
+      "SAFETY_BLOCKED",
+      "The AI could not complete this request due to safety filters. Try rephrasing your question calmly around your career goals."
+    );
   }
 }
 
@@ -184,13 +320,26 @@ function normalizeUpstreamError(err: unknown): AIProviderError {
   const msg = err instanceof Error ? err.message : String(err);
   const statusMatch = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
   console.error("[AIProvider] Upstream error status:", statusMatch?.[1] ?? "unknown");
+
   if (/api key|unauthorized|permission|401|403/i.test(msg)) {
     return new AIProviderError(
       "UPSTREAM_ERROR",
       "The server AI API key was rejected by Gemini. Please check GEMINI_API_KEY in your environment settings."
     );
   }
-  if (/429|quota|rate limit/i.test(msg)) {
+  if (isSafetyErrorMessage(msg)) {
+    return new AIProviderError(
+      "SAFETY_BLOCKED",
+      "The AI blocked this content under safety rules. Please rephrase your input without sensitive or restricted content."
+    );
+  }
+  if (isQuotaErrorMessage(msg)) {
+    return new AIProviderError(
+      "QUOTA_EXCEEDED",
+      "The AI service quota has been reached for now. Please try again later or contact support."
+    );
+  }
+  if (/429|rate limit/i.test(msg)) {
     return new AIProviderError(
       "UPSTREAM_ERROR",
       "The AI service is temporarily busy (rate limit). Please wait a few seconds and try again."
@@ -210,13 +359,16 @@ function stripJsonCodeFence(raw: string): string {
 
 export async function generateText(
   options: GenerateTextOptions
-): Promise<{ text: string; usage: AIUsage }> {
+): Promise<{ text: string; usage: AIUsage; usedFallback?: boolean }> {
   const { client, model, fallbackModel } = getGeminiClient();
 
   try {
-    const { result: interaction, modelUsed } = await runWithModelFallback(
-      model,
-      (m) =>
+    const { result: interaction, modelUsed, usedFallback } = await runWithRetryAndFallback({
+      primaryModel: model,
+      fallbackModel,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      fn: (m) =>
         client.interactions.create({
           model: m,
           system_instruction: options.systemInstruction,
@@ -226,12 +378,14 @@ export async function generateText(
           },
           store: false,
         }),
-      fallbackModel
-    );
+    });
+
+    assertNotSafetyBlocked(interaction);
 
     return {
       text: interaction.output_text ?? "",
       usage: mapUsage(interaction.usage, modelUsed),
+      usedFallback,
     };
   } catch (err) {
     throw normalizeUpstreamError(err);
@@ -240,7 +394,7 @@ export async function generateText(
 
 export async function generateJSON<T>(
   options: GenerateJSONOptions<T>
-): Promise<{ data: T; usage: AIUsage }> {
+): Promise<{ data: T; usage: AIUsage; usedFallback?: boolean }> {
   const { client, model, fallbackModel } = getGeminiClient();
   const jsonSchema = z.toJSONSchema(options.schema) as Record<string, unknown>;
   // Gemini Interactions API does not enforce $schema key at root; removing it avoids schema rejection.
@@ -254,6 +408,7 @@ export async function generateJSON<T>(
   };
 
   let lastParseError = "";
+  let modelFallbackUsed = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const promptText =
@@ -268,9 +423,12 @@ export async function generateJSON<T>(
     );
 
     try {
-      const { result: interaction, modelUsed } = await runWithModelFallback(
-        model,
-        (m) =>
+      const { result: interaction, modelUsed, usedFallback } = await runWithRetryAndFallback({
+        primaryModel: model,
+        fallbackModel,
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        fn: (m) =>
           client.interactions.create({
             model: m,
             system_instruction: options.systemInstruction,
@@ -285,8 +443,10 @@ export async function generateJSON<T>(
             },
             store: false,
           }),
-        fallbackModel
-      );
+      });
+
+      if (usedFallback) modelFallbackUsed = true;
+      assertNotSafetyBlocked(interaction);
 
       cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, modelUsed));
       const rawText = stripJsonCodeFence(interaction.output_text ?? "");
@@ -297,6 +457,7 @@ export async function generateJSON<T>(
         return {
           data: validated.data,
           usage: cumulativeUsage,
+          usedFallback: modelFallbackUsed,
         };
       }
 
@@ -307,9 +468,25 @@ export async function generateJSON<T>(
       if (err instanceof SyntaxError) {
         lastParseError = "Malformed JSON syntax";
       } else {
-        throw normalizeUpstreamError(err);
+        const normalized = normalizeUpstreamError(err);
+        if (options.fallback !== undefined && normalized.code !== "MISSING_API_KEY" && normalized.code !== "SAFETY_BLOCKED") {
+          return {
+            data: options.fallback,
+            usage: cumulativeUsage,
+            usedFallback: true,
+          };
+        }
+        throw normalized;
       }
     }
+  }
+
+  if (options.fallback !== undefined) {
+    return {
+      data: options.fallback,
+      usage: cumulativeUsage,
+      usedFallback: true,
+    };
   }
 
   throw new AIProviderError(
@@ -324,9 +501,12 @@ export async function* streamText(
   const { client, model, fallbackModel } = getGeminiClient();
 
   try {
-    const { result: stream, modelUsed } = await runWithModelFallback(
-      model,
-      (m) =>
+    const { result: stream, modelUsed, usedFallback } = await runWithRetryAndFallback({
+      primaryModel: model,
+      fallbackModel,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      fn: (m) =>
         client.interactions.create({
           model: m,
           system_instruction: options.systemInstruction,
@@ -337,8 +517,7 @@ export async function* streamText(
           stream: true,
           store: false,
         }),
-      fallbackModel
-    );
+    });
 
     let fullText = "";
     let usage: AIUsage = {
@@ -349,6 +528,7 @@ export async function* streamText(
     };
 
     for await (const event of stream) {
+      if (options.signal?.aborted) break;
       if (event.event_type === "step.delta" && event.delta.type === "text") {
         const chunk = event.delta.text ?? "";
         if (chunk.length > 0) {
@@ -360,7 +540,7 @@ export async function* streamText(
       }
     }
 
-    yield { type: "done", text: fullText, usage };
+    yield { type: "done", text: fullText, usage, usedFallback };
   } catch (err) {
     throw normalizeUpstreamError(err);
   }
@@ -368,7 +548,7 @@ export async function* streamText(
 
 export async function withTools(
   options: WithToolsOptions
-): Promise<{ text: string; usage: AIUsage; toolsUsed: string[] }> {
+): Promise<{ text: string; usage: AIUsage; toolsUsed: string[]; usedFallback?: boolean }> {
   const { client, model, fallbackModel } = getGeminiClient();
   const maxSteps = options.maxSteps ?? 4;
 
@@ -393,9 +573,12 @@ export async function withTools(
   const toolsUsed: string[] = [];
 
   try {
-    const initial = await runWithModelFallback(
-      model,
-      (m) =>
+    const initial = await runWithRetryAndFallback({
+      primaryModel: model,
+      fallbackModel,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      fn: (m) =>
         client.interactions.create({
           model: m,
           system_instruction: options.systemInstruction,
@@ -406,14 +589,17 @@ export async function withTools(
           },
           store: true,
         }),
-      fallbackModel
-    );
+    });
+
     let interaction = initial.result;
     const activeModel = initial.modelUsed;
+    const usedFallback = initial.usedFallback;
 
+    assertNotSafetyBlocked(interaction);
     cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, activeModel));
 
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
+      if (options.signal?.aborted) break;
       const steps = interaction.steps ?? [];
       const functionCalls = steps.filter(
         (s): s is Extract<(typeof steps)[number], { type: "function_call" }> =>
@@ -482,25 +668,31 @@ export async function withTools(
         }
       }
 
-      // Re-specify system_instruction and tools on every turn per Interactions API scoping rules
-      interaction = await client.interactions.create({
-        model: activeModel,
-        previous_interaction_id: interaction.id,
-        system_instruction: options.systemInstruction,
-        tools: toolDeclarations,
-        input: functionResults,
-        generation_config: {
-          temperature: options.temperature ?? 0.4,
-        },
-        store: true,
+      const nextTurn = await runWithRetryAndFallback({
+        primaryModel: activeModel,
+        fallbackModel,
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        fn: (m) =>
+          client.interactions.create({
+            model: m,
+            previous_interaction_id: interaction.id,
+            system_instruction: options.systemInstruction,
+            tools: toolDeclarations,
+            input: functionResults,
+            generation_config: {
+              temperature: options.temperature ?? 0.4,
+            },
+            store: true,
+          }),
       });
-
-      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, activeModel));
+      interaction = nextTurn.result;
+      assertNotSafetyBlocked(interaction);
+      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, nextTurn.modelUsed));
     }
 
     const finalText = interaction.output_text ?? "";
-    if (options.onTextDelta && finalText) {
-      // Stream word/chunk slices cleanly so UI experiences smooth streaming after tool resolution
+    if (options.onTextDelta && finalText && !options.signal?.aborted) {
       const chunks = finalText.match(/\S+\s*/g) ?? [finalText];
       for (const chunk of chunks) {
         options.onTextDelta(chunk);
@@ -511,6 +703,7 @@ export async function withTools(
       text: finalText,
       usage: cumulativeUsage,
       toolsUsed,
+      usedFallback,
     };
   } catch (err) {
     throw normalizeUpstreamError(err);

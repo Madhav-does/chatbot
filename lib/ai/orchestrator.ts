@@ -122,6 +122,7 @@ export type OrchestratorStreamEvent =
       conversationId: string;
       module: OrchestratorModule;
       reason: string;
+      usedFallback?: boolean;
     }
   | { type: "delta"; text: string }
   | { type: "proposal"; proposal: ProfileProposal }
@@ -130,6 +131,7 @@ export type OrchestratorStreamEvent =
       type: "done";
       messageId: string;
       usage: AIUsage;
+      usedFallback?: boolean;
     }
   | { type: "error"; message: string };
 
@@ -139,8 +141,10 @@ export async function runOrchestratorTurn(params: {
   conversationId: string;
   userMessage: string;
   history: ChatTurn[];
+  conversationSummary?: string;
   language: LanguageCode;
   voiceMetrics?: { wpmEstimate: number; fillerCount: number } | null;
+  signal?: AbortSignal;
   emit: (event: OrchestratorStreamEvent) => void;
 }): Promise<void> {
   const {
@@ -149,8 +153,10 @@ export async function runOrchestratorTurn(params: {
     conversationId,
     userMessage,
     history,
+    conversationSummary,
     language,
     voiceMetrics,
+    signal,
     emit,
   } = params;
 
@@ -165,17 +171,25 @@ export async function runOrchestratorTurn(params: {
     inputTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash",
+    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
   };
 
-  // Step 1: Route via structured JSON + Zod validation (with 1 automatic retry in provider.ts)
+  // Step 1: Route via structured JSON + Zod validation with graceful fallback
   const routerResult = await generateJSON({
     systemInstruction: buildOrchestratorRouterPrompt(profileSnapshot),
     prompt: safeUserInput,
     history: history.slice(-6),
     schema: OrchestratorDecisionSchema,
     schemaName: "OrchestratorDecision",
+    signal,
+    fallback: {
+      module: "general" as const,
+      reason: "Fallback career manager routing",
+      may_update_profile: false,
+    },
   });
+
+  let usedFallback = Boolean(routerResult.usedFallback);
 
   totalUsage = {
     inputTokens: totalUsage.inputTokens + routerResult.usage.inputTokens,
@@ -197,12 +211,14 @@ export async function runOrchestratorTurn(params: {
     conversationId,
     module: decision.module,
     reason: decision.reason,
+    usedFallback,
   });
 
   const moduleSystemPrompt = buildModuleSystemPrompt({
     module: decision.module,
     language,
     profileSnapshot,
+    conversationSummary,
   });
 
   let assistantText = "";
@@ -625,9 +641,11 @@ export async function runOrchestratorTurn(params: {
       history,
       tools,
       maxSteps: 4,
+      signal,
       onTextDelta: (delta) => emit({ type: "delta", text: delta }),
     });
 
+    if (toolRun.usedFallback) usedFallback = true;
     assistantText = toolRun.text;
     totalUsage = {
       inputTokens: totalUsage.inputTokens + toolRun.usage.inputTokens,
@@ -640,10 +658,12 @@ export async function runOrchestratorTurn(params: {
       systemInstruction: moduleSystemPrompt,
       prompt: safeUserInput,
       history,
+      signal,
     })) {
       if (chunk.type === "delta") {
         emit({ type: "delta", text: chunk.text });
       } else if (chunk.type === "done") {
+        if (chunk.usedFallback) usedFallback = true;
         assistantText = chunk.text;
         totalUsage = {
           inputTokens: totalUsage.inputTokens + chunk.usage.inputTokens,
@@ -705,5 +725,6 @@ export async function runOrchestratorTurn(params: {
     type: "done",
     messageId: savedMsg.id,
     usage: totalUsage,
+    usedFallback,
   });
 }

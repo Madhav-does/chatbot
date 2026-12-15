@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildInterviewStartPrompt } from "@/lib/ai/prompts";
 import { formatProfileForPrompt, getFullCandidateProfile } from "@/lib/profile/service";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -73,12 +73,7 @@ export async function POST(request: Request) {
     const profile = await getFullCandidateProfile(supabase, user.id);
     const profileSnapshot = formatProfileForPrompt(profile);
 
-    const systemInstruction = [
-      "You are the Mock Interviewer for Candidate AI (Indian fresher focus).",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Generate ONE clear opening interview question grounded ONLY in the candidate's real profile or the provided job description. Do not invent projects or jobs they didn't list.",
-    ].join("\n\n");
+    const systemInstruction = buildInterviewStartPrompt(language);
 
     const prompt = [
       `Interview Mode: ${parsed.data.mode.toUpperCase()}`,

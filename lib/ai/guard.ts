@@ -121,8 +121,16 @@ export async function logAiUsage(
 
 export function handleApiError(err: unknown, fallbackMessage: string): NextResponse {
   if (err instanceof AIProviderError) {
-    const status = err.code === "MISSING_API_KEY" ? 503 : 502;
-    return NextResponse.json({ error: err.message }, { status });
+    const statusMap: Record<AIProviderError["code"], number> = {
+      MISSING_API_KEY: 503,
+      QUOTA_EXCEEDED: 429,
+      SAFETY_BLOCKED: 422,
+      TIMEOUT: 504,
+      INVALID_JSON_OUTPUT: 502,
+      UPSTREAM_ERROR: 502,
+    };
+    const status = statusMap[err.code] ?? 502;
+    return NextResponse.json({ error: err.message, code: err.code }, { status });
   }
   if (err instanceof RateLimitError) {
     return NextResponse.json(

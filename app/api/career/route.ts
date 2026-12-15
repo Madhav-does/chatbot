@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildCareerRoadmapPrompt } from "@/lib/ai/prompts";
 import { formatProfileForPrompt, getFullCandidateProfile } from "@/lib/profile/service";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { CareerRoadmapOutputSchema } from "@/lib/types/domain";
@@ -66,12 +66,7 @@ export async function POST(request: Request) {
     const profile = await getFullCandidateProfile(supabase, user.id);
     const profileSnapshot = formatProfileForPrompt(profile);
 
-    const systemInstruction = [
-      "You are the Career Coach for Candidate AI (India / Tamil Nadu fresher focus).",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Create an honest, realistic learning roadmap comparing the candidate's current profile to the target role. List actual skill gaps, 4-6 sequential learning steps with realistic timeframes and free/accessible learning topics, real industry expectations for freshers in India, and career progression notes (without guaranteeing salary or placement).",
-    ].join("\n\n");
+    const systemInstruction = buildCareerRoadmapPrompt(language);
 
     const prompt = [
       `Target Role: ${parsed.data.target_role}`,

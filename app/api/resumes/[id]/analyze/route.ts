@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildResumeAtsPrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { ResumeAtsFeedbackSchema } from "@/lib/types/domain";
 
@@ -54,12 +54,7 @@ export async function POST(
       return NextResponse.json({ error: "Resume not found." }, { status: 404 });
     }
 
-    const systemInstruction = [
-      "You are the ATS & Resume Reviewer for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Check ATS compatibility, formatting clarity, grammar/spelling, weak lines (rewrite into achievement-based statements using [brackets] for any missing numbers — NEVER invent numbers), and if a Job Description is provided, compare skills and list missing ones honestly.",
-    ].join("\n\n");
+    const systemInstruction = buildResumeAtsPrompt(language);
 
     const promptParts = [
       `Target Role: ${resume.role_target}`,

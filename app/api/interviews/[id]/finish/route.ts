@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON } from "@/lib/ai/provider";
-import { AI_BEHAVIOUR_RULES, getLanguageInstruction } from "@/lib/ai/prompts";
+import { buildInterviewReportPrompt } from "@/lib/ai/prompts";
 import { InterviewFinalReportSchema } from "@/lib/types/domain";
 
 const IdSchema = z.string().uuid();
@@ -55,12 +55,7 @@ export async function POST(
       )
       .join("\n\n");
 
-    const systemInstruction = [
-      "You are the Interview Performance Reporter for Candidate AI.",
-      AI_BEHAVIOUR_RULES,
-      getLanguageInstruction(language),
-      "Summarize the mock interview honestly based strictly on the answered turns. Give an overall score out of 100, concrete strengths, weaknesses, and 3-5 practical action items.",
-    ].join("\n\n");
+    const systemInstruction = buildInterviewReportPrompt(language);
 
     const reportRes = await generateJSON({
       systemInstruction,
