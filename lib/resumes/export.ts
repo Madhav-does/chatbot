@@ -214,7 +214,7 @@ export async function generateResumePdf(
     y -= 15;
   };
 
-  drawTextLines([content.full_name || title], boldFont, 18);
+  drawTextLines([sanitizePdfText(content.full_name || title)], boldFont, 18);
   const contact = [content.location, content.phone, content.email]
     .filter(Boolean)
     .join(" | ");

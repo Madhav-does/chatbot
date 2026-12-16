@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { sanitizeJsonSchemaForGemini } from "@/lib/ai/provider";
+import {
+  AI_BEHAVIOUR_RULES,
+  buildCareerRoadmapPrompt,
+  buildModuleSystemPrompt,
+  buildOrchestratorRouterPrompt,
+} from "@/lib/ai/prompts";
+import { validateResumeFilePrecheck } from "@/lib/constants";
+import { calculateProfileCompletion } from "@/lib/profile/completion";
+import { generateResumePdf } from "@/lib/resumes/export";
+import {
+  FullCandidateProfile,
+  ResumeParsedOutputSchema,
+} from "@/lib/types/domain";
+
+function makeProfile(overrides?: Partial<FullCandidateProfile>): FullCandidateProfile {
+  return {
+    core: {
+      id: "c1",
+      user_id: "u1",
+      full_name: "",
+      email: "",
+      phone: "",
+      city: "",
+      state: "",
+      headline: "",
+      summary: "",
+      career_goals: "",
+      target_roles: [],
+      preferred_locations: [],
+      languages_known: [],
+      qualifications: [],
+      updated_at: "2026-12-16T00:00:00.000Z",
+    },
+    education: [],
+    skills: [],
+    experiences: [],
+    projects: [],
+    ...overrides,
+  };
+}
+
+describe("Beta Readiness Upgrades", () => {
+  it("strips schema constraints that overload Gemini state compiler while keeping structural properties", () => {
+    const raw = z.toJSONSchema(ResumeParsedOutputSchema) as Record<string, unknown>;
+    const sanitized = sanitizeJsonSchemaForGemini(raw) as Record<string, unknown>;
+
+    const serialized = JSON.stringify(sanitized);
+    expect(serialized).not.toContain('"$schema"');
+    expect(serialized).not.toContain('"maxItems"');
+    expect(serialized).not.toContain('"maxLength"');
+    expect(serialized).toContain("resume_content");
+    expect(serialized).toContain("profile_proposal");
+  });
+
+  it("removes hardcoded Tamil Nadu / fresher assumptions from system prompts unless supplied in profile", () => {
+    const emptySnapshot = "Full Name: not provided\nEducation: none";
+    const generalPrompt = buildModuleSystemPrompt({
+      module: "general",
+      language: "en",
+      profileSnapshot: emptySnapshot,
+    });
+    const routerPrompt = buildOrchestratorRouterPrompt(emptySnapshot);
+    const roadmapPrompt = buildCareerRoadmapPrompt("en");
+
+    // Notice AI_BEHAVIOUR_RULES mentions "do NOT mention Tamil Nadu" as a prohibition;
+    // verify the module/router/roadmap templates don't instruct a Tamil Nadu fresher persona.
+    expect(generalPrompt).toContain("Class 11–12");
+    expect(generalPrompt).toContain("do NOT mention any state, city, or region unless the user shared it");
+    expect(routerPrompt).not.toContain("Tamil Nadu");
+    expect(roadmapPrompt).not.toContain("Tamil Nadu");
+    expect(AI_BEHAVIOUR_RULES).toContain("don't have that information");
+  });
+
+  it("validates resume files on the client precheck cleanly across valid and invalid formats", () => {
+    expect(validateResumeFilePrecheck({ name: "resume.pdf", size: 2048 }).ok).toBe(true);
+    expect(validateResumeFilePrecheck({ name: "cv.docx", size: 2048 }).ok).toBe(true);
+    expect(validateResumeFilePrecheck({ name: "scan.JPG", size: 2048 }).ok).toBe(true);
+    expect(validateResumeFilePrecheck({ name: "scan.png", size: 2048 }).ok).toBe(true);
+    expect(validateResumeFilePrecheck({ name: "notes.txt", size: 120 }).ok).toBe(true);
+
+    const emptyRes = validateResumeFilePrecheck({ name: "empty.txt", size: 0 });
+    expect(emptyRes.ok).toBe(false);
+
+    const oldDoc = validateResumeFilePrecheck({ name: "legacy.doc", size: 4096 });
+    expect(oldDoc.ok).toBe(false);
+    if (!oldDoc.ok) expect(oldDoc.error).toContain(".DOCX or .PDF");
+
+    const huge = validateResumeFilePrecheck({
+      name: "huge.pdf",
+      size: 6 * 1024 * 1024,
+    });
+    expect(huge.ok).toBe(false);
+    if (!huge.ok) expect(huge.error).toContain("5 MB");
+  });
+
+  it("computes accurate profile strength percentage from real sections only", () => {
+    const empty = makeProfile();
+    expect(calculateProfileCompletion(empty, 0).percent).toBe(0);
+    expect(calculateProfileCompletion(empty, 0).missingSections).toHaveLength(5);
+
+    const partial = makeProfile({
+      core: {
+        ...empty.core,
+        full_name: "Ananya S",
+        career_goals: "Explore data analytics",
+      },
+      education: [
+        {
+          id: "e1",
+          user_id: "u1",
+          degree: "Class 12",
+          field_of_study: "Commerce",
+          institution: "ABC School",
+          location: "",
+          start_year: "2025",
+          end_year: "2026",
+          is_current: true,
+          grade_or_cgpa: "",
+        },
+      ],
+      skills: [
+        {
+          id: "s1",
+          user_id: "u1",
+          name: "Excel",
+          category: "tool",
+          proficiency: "beginner",
+          source: "user",
+        },
+      ],
+    });
+    const partialCompletion = calculateProfileCompletion(partial, 1);
+    expect(partialCompletion.percent).toBe(80);
+    expect(partialCompletion.missingSections.map((s) => s.key)).toEqual(["projects"]);
+  });
+
+  it("generates PDF safely even when candidate name contains non-WinAnsi Unicode characters", async () => {
+    const pdfBytes = await generateResumePdf("Resume", {
+      full_name: "காவ்யா R ★",
+      email: "kavya@example.com",
+      phone: "",
+      location: "",
+      headline: "Student",
+      summary: "Learning web development.",
+      skills: ["HTML", "CSS"],
+      education: [],
+      experiences: [],
+      projects: [],
+      certifications: [],
+      languages: ["Tamil", "English"],
+    });
+    expect(pdfBytes.length).toBeGreaterThan(200);
+  });
+});

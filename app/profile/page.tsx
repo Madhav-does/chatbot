@@ -26,7 +26,7 @@ async function ProfileContent() {
   }
 
   const supabase = await createServerSupabaseClient();
-  const [profile, proposalsRes] = await Promise.all([
+  const [profile, proposalsRes, resumesCountRes] = await Promise.all([
     getFullCandidateProfile(supabase, ctx.user.id),
     supabase
       .from("profile_change_proposals")
@@ -34,6 +34,10 @@ async function ProfileContent() {
       .eq("user_id", ctx.user.id)
       .eq("status", "pending")
       .order("created_at", { ascending: false }),
+    supabase
+      .from("resumes")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", ctx.user.id),
   ]);
 
   return (
@@ -44,6 +48,7 @@ async function ProfileContent() {
       <ProfileEditor
         initialProfile={profile}
         initialPendingProposals={(proposalsRes.data ?? []) as ProfileProposal[]}
+        resumeCount={resumesCountRes.count ?? 0}
       />
     </AppShell>
   );

@@ -7,10 +7,10 @@ import {
   ArrowUp,
   Briefcase,
   Check,
-  ClipboardList,
   Copy,
   GraduationCap,
   History,
+  MessageSquarePlus,
   Mic,
   MicOff,
   PanelLeft,
@@ -30,6 +30,7 @@ import {
   MAX_CHAT_MESSAGE_CHARS,
   MODULE_METADATA,
   QUICK_ACTION_CHIPS,
+  validateResumeFilePrecheck,
   type OrchestratorModule,
 } from "@/lib/constants";
 import { estimateSpeechMetrics } from "@/lib/speech/metrics";
@@ -86,29 +87,11 @@ type ChatWorkspaceProps = {
   preferredLanguageLabel: string;
 };
 
-const EXTRA_CHAT_CHIPS = [
-  {
-    label: "Take a skill test",
-    prompt: "Give me a 5-question practice skill assessment based on my profile.",
-  },
-  {
-    label: "Practice spoken English",
-    prompt: "Start a spoken English self-introduction or workplace role-play with me.",
-  },
-  {
-    label: "Suggest a project",
-    prompt: "Recommend hands-on portfolio projects suited to my goal and skill level.",
-  },
-] as const;
-
-const SUGGESTION_ICONS = [
+const STAGE_ICONS = [
+  GraduationCap,
   Sparkles,
   Briefcase,
-  Mic,
-  GraduationCap,
-  ClipboardList,
-  Volume2,
-  Sparkles,
+  MessageSquarePlus,
 ] as const;
 
 const FOLLOWUP_CHIPS_BY_MODULE: Record<
@@ -116,51 +99,72 @@ const FOLLOWUP_CHIPS_BY_MODULE: Record<
   Array<{ label: string; prompt: string }>
 > = {
   general: [
-    { label: "Improve my resume", prompt: "Help me review or build my fresher resume step by step." },
-    { label: "Find fresher jobs", prompt: "Recommend fresher jobs and internships matching my profile." },
-    { label: "Mock interview", prompt: "Start a mock fresher interview with me one question at a time." },
+    { label: "Explore career paths", prompt: "Help me explore career options that fit my interests." },
+    { label: "Work on my resume", prompt: "Help me review or build a resume step by step." },
+    { label: "Practice an interview", prompt: "Start a short mock interview with me one question at a time." },
   ],
   profile: [
-    { label: "Build my resume", prompt: "Create a clean resume version from my saved profile." },
-    { label: "Find matching jobs", prompt: "Search fresher jobs and internships that match my profile." },
-    { label: "What should I learn?", prompt: "Create a personalized learning roadmap based on my profile." },
+    { label: "Explore career options", prompt: "Based on my profile, what career paths fit me best?" },
+    { label: "What should I learn?", prompt: "Suggest what I should learn next based on my stage and goals." },
+    { label: "Create a resume", prompt: "Create a clean resume version from my saved profile." },
   ],
   resume: [
-    { label: "Check ATS vs Job Description", prompt: "I want to compare my resume against a job description for ATS match." },
-    { label: "Rewrite weak bullets", prompt: "Help me rewrite my resume points into stronger achievement bullets." },
+    { label: "Check ATS match vs job", prompt: "I want to compare my resume against a job description for match and missing skills." },
+    { label: "Improve bullet points", prompt: "Help me rewrite my resume lines so they sound clearer and stronger." },
     { label: "Create PDF/DOCX resume", prompt: "Create an exportable resume from my profile right now." },
   ],
   jobs: [
-    { label: "Compare top 2 roles", prompt: "Compare my top recommended jobs side by side and show skill gaps." },
-    { label: "Draft cover note", prompt: "Draft a tailored application cover note for the best matching job." },
+    { label: "Compare top 2 roles", prompt: "Compare my top recommended roles side by side and show skill gaps." },
+    { label: "Draft cover note", prompt: "Draft a tailored application cover note for the best matching role." },
     { label: "Practice interview for this", prompt: "Give me a mock interview question for the top matching role." },
   ],
   career: [
-    { label: "Take a skill test", prompt: "Create a 5-question practice assessment on my target skills." },
-    { label: "Suggest a project", prompt: "Suggest 2 practical portfolio projects to close my skill gaps." },
-    { label: "Find matching roles", prompt: "Find fresher jobs or internships aligned with this career path." },
+    { label: "Make a learning plan", prompt: "Save a step-by-step learning plan based on my current stage and goal." },
+    { label: "Take a skill quiz", prompt: "Create a 5-question practice quiz on my target skills." },
+    { label: "Suggest a starter project", prompt: "Suggest 2 practical beginner projects to build my skills." },
   ],
   interview: [
     { label: "Next interview question", prompt: "Ask me the next interview question and score my answer." },
-    { label: "Practice self-introduction", prompt: "Help me practice a 60-second fresher self-introduction." },
-    { label: "Check my resume bullets", prompt: "Review which projects on my resume I should highlight in interviews." },
+    { label: "Practice self-introduction", prompt: "Help me practice a 60-second self-introduction." },
+    { label: "Which examples to share?", prompt: "Which projects or experiences from my profile should I highlight?" },
   ],
   communication: [
     { label: "Recruiter call role-play", prompt: "Role-play a recruiter screening call with me in simple English." },
-    { label: "Salary discussion phrases", prompt: "Teach me polite ways for a fresher to discuss salary or stipend." },
-    { label: "Mock HR interview", prompt: "Switch to a mock HR interview and evaluate my answers." },
+    { label: "Pay discussion phrasing", prompt: "Teach me polite ways to discuss salary or stipend expectations." },
+    { label: "Practice HR question", prompt: "Switch to a practice HR question and give me feedback." },
   ],
   assessment: [
-    { label: "Explain my weak topics", prompt: "Show a quick study plan for the topics I need to improve." },
-    { label: "Try a harder test", prompt: "Give me another 5-question practice quiz at intermediate level." },
-    { label: "Suggest a mini project", prompt: "Recommend a hands-on project to practice these skills." },
+    { label: "Explain weak topics", prompt: "Show a quick study plan for the topics I need to improve." },
+    { label: "Try a harder quiz", prompt: "Give me another 5-question practice quiz at intermediate level." },
+    { label: "Suggest a practice project", prompt: "Recommend a hands-on project to practice these skills." },
   ],
   experience: [
-    { label: "How to document this on resume", prompt: "Turn my project work into clean resume bullet points." },
-    { label: "Find internships & tasks", prompt: "Show matching internships and assignments I can apply for." },
-    { label: "Mock interview on projects", prompt: "Ask me technical interview questions about my projects." },
+    { label: "Document this cleanly", prompt: "Turn my project work into clear resume or portfolio bullet points." },
+    { label: "Find internships & tasks", prompt: "Show matching internships and assignments I can try." },
+    { label: "Practice explaining project", prompt: "Ask me interview questions about how I built my project." },
   ],
 };
+
+function getContextualFollowUps(msg: UIMessage): Array<{ label: string; prompt: string }> {
+  const mod = (
+    msg.module && msg.module in FOLLOWUP_CHIPS_BY_MODULE
+      ? msg.module
+      : "general"
+  ) as OrchestratorModule;
+  const text = msg.content.trim();
+  const hasWidgets = Boolean(msg.widgets && msg.widgets.length > 0);
+  if (
+    !hasWidgets &&
+    (mod === "general" || mod === "profile") &&
+    /\?/.test(text) &&
+    /(still studying|class|grade|year|stream|subjects|course|degree|interests|enjoy|where are you|goal|looking for|work experience)/i.test(
+      text
+    )
+  ) {
+    return [];
+  }
+  return FOLLOWUP_CHIPS_BY_MODULE[mod];
+}
 
 function AssistantAvatar({ small = false }: { small?: boolean }) {
   return (
@@ -205,12 +209,18 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function TypingDots() {
+function TypingDots({ label = "Thinking…" }: { label?: string }) {
   return (
-    <span className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
-      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
-      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
-      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+    <span
+      className="inline-flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]"
+      aria-label={label}
+    >
+      <span className="inline-flex items-center gap-1" aria-hidden="true">
+        <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+        <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+        <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]" />
+      </span>
+      <span>{label}</span>
     </span>
   );
 }
@@ -231,11 +241,16 @@ export function ChatWorkspace({
   const [proposals, setProposals] = useState<ProfileProposal[]>(initialProposals);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [generationPhase, setGenerationPhase] = useState<string>("Understanding your question…");
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [lastFailedUploadFile, setLastFailedUploadFile] = useState<File | null>(null);
   const [loadingThread, setLoadingThread] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [pendingDeleteConv, setPendingDeleteConv] = useState<ChatConversation | null>(null);
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
 
   // Voice mic + estimated WPM/fillers
   const [recording, setRecording] = useState(false);
@@ -271,6 +286,17 @@ export function ChatWorkspace({
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, [drawerOpen]);
+
+  useEffect(() => {
+    if (!pendingDeleteConv) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deletingConvId) {
+        setPendingDeleteConv(null);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [pendingDeleteConv, deletingConvId]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -333,17 +359,32 @@ export function ChatWorkspace({
     textareaRef.current?.focus();
   }
 
-  async function deleteConversation(id: string) {
+  async function confirmDeleteConversation() {
+    if (!pendingDeleteConv || deletingConvId) return;
+    const targetId = pendingDeleteConv.id;
+    setDeletingConvId(targetId);
+    setError(null);
+    setStatusNotice(null);
+
     try {
-      const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
-      if (res.ok) {
-        setConversations((prev) => prev.filter((c) => c.id !== id));
-        if (activeConversationId === id) {
-          startNewChat();
-        }
+      const res = await fetch(`/api/conversations/${targetId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => null);
+        setError(json?.error ?? "Could not delete conversation. Please try again.");
+        return;
       }
+
+      setConversations((prev) => prev.filter((c) => c.id !== targetId));
+      if (activeConversationId === targetId) {
+        startNewChat();
+      }
+      setPendingDeleteConv(null);
+      setStatusNotice("Conversation deleted.");
+      await refreshConversations();
     } catch {
-      setError("Could not delete conversation.");
+      setError("Network error while deleting conversation.");
+    } finally {
+      setDeletingConvId(null);
     }
   }
 
@@ -403,14 +444,22 @@ export function ChatWorkspace({
     window.speechSynthesis.speak(utter);
   }
 
-  async function handleFileAttached(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || inFlightRef.current || uploadingFile || streaming) return;
+  async function uploadResumeFile(file: File) {
+    if (inFlightRef.current || uploadingFile || streaming) return;
+
+    const precheck = validateResumeFilePrecheck(file);
+    if (!precheck.ok) {
+      setError(precheck.error);
+      setLastFailedUploadFile(null);
+      return;
+    }
 
     inFlightRef.current = true;
     setUploadingFile(true);
+    setGenerationPhase("Uploading & reading your resume…");
     setError(null);
+    setStatusNotice(null);
+    setLastFailedUploadFile(null);
 
     localMsgCounterRef.current += 1;
     const seq = localMsgCounterRef.current;
@@ -429,7 +478,7 @@ export function ChatWorkspace({
         id: assistantMsgId,
         role: "assistant",
         module: "resume",
-        content: "Reading and parsing your resume...",
+        content: "",
       },
     ]);
 
@@ -437,52 +486,79 @@ export function ChatWorkspace({
       const formData = new FormData();
       formData.append("file", file);
       formData.append("is_master", "true");
+      if (activeConversationId) {
+        formData.append("conversation_id", activeConversationId);
+      } else {
+        formData.append("create_conversation", "true");
+      }
 
       const res = await fetch("/api/resumes/upload", {
         method: "POST",
         body: formData,
       });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error ?? "Could not upload resume.");
-        setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.resume) {
+        const msg = json?.error ?? "Could not upload or read that resume. Please try again.";
+        setError(msg);
+        setLastFailedUploadFile(file);
+        setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId && m.id !== userMsgId));
         return;
+      }
+
+      if (json.conversationId) {
+        setActiveConversationId(json.conversationId);
+        await refreshConversations();
       }
 
       if (json.proposal) {
         setProposals((prev) => [json.proposal as ProfileProposal, ...prev]);
       }
 
+      const realUserId = json.userMessageId || userMsgId;
+      const realAssistantId = json.assistantMessageId || assistantMsgId;
+      const assistantContent = `I read your resume (${file.name}) and saved it to your Resumes. Review the extracted profile suggestion below to update your Candidate Profile, or ask me to check ATS readiness, improve bullet points, or compare it against a job description.`;
+
       setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantMsgId
-            ? {
-                ...m,
-                content:
-                  "I parsed your resume and created your Resume Card below. Review the extracted profile suggestion to save it to your Candidate Profile, run an ATS/JD check, or export PDF/DOCX.",
-                widgets: [
-                  {
-                    kind: "resume_card",
-                    resume: {
-                      id: json.resume.id,
-                      title: json.resume.title,
-                      role_target: json.resume.role_target,
-                      is_master: Boolean(json.resume.is_master),
-                      ats_score: json.resume.ats_score ?? null,
-                    },
+        prev.map((m) => {
+          if (m.id === userMsgId) return { ...m, id: realUserId };
+          if (m.id === assistantMsgId) {
+            return {
+              ...m,
+              id: realAssistantId,
+              content: assistantContent,
+              widgets: [
+                {
+                  kind: "resume_card",
+                  resume: {
+                    id: json.resume.id,
+                    title: json.resume.title,
+                    role_target: json.resume.role_target,
+                    is_master: Boolean(json.resume.is_master),
+                    ats_score: json.resume.ats_score ?? null,
                   },
-                ],
-              }
-            : m
-        )
+                },
+              ],
+            };
+          }
+          return m;
+        })
       );
+      setStatusNotice(`Uploaded "${file.name}" successfully.`);
     } catch {
-      setError("Network error while uploading resume.");
-      setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
+      setError("Network error while uploading resume. Check your connection and try again.");
+      setLastFailedUploadFile(file);
+      setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId && m.id !== userMsgId));
     } finally {
       inFlightRef.current = false;
       setUploadingFile(false);
     }
+  }
+
+  async function handleFileAttached(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await uploadResumeFile(file);
   }
 
   function stopGeneration() {
@@ -651,6 +727,9 @@ export function ChatWorkspace({
           if (parsed.type === "meta") {
             resolvedConvId = parsed.conversationId;
             setActiveConversationId(parsed.conversationId);
+            const modName =
+              MODULE_METADATA[parsed.module as OrchestratorModule]?.label ?? "Career";
+            setGenerationPhase(`Preparing ${modName} reply…`);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAssistantId ? { ...m, module: parsed.module } : m
@@ -792,7 +871,7 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       aria-label={`Delete chat ${conv.title}`}
-                      onClick={() => deleteConversation(conv.id)}
+                      onClick={() => setPendingDeleteConv(conv)}
                       className="rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:text-[var(--danger)] group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -878,7 +957,7 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       aria-label={`Delete chat ${conv.title}`}
-                      onClick={() => deleteConversation(conv.id)}
+                      onClick={() => setPendingDeleteConv(conv)}
                       className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -956,16 +1035,20 @@ export function ChatWorkspace({
               <div className="mx-auto flex w-full max-w-xl flex-col items-center text-center">
                 <AssistantAvatar />
                 <h1 className="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">
-                  How can I help with your career?
+                  Hey there! I&apos;m Candidate AI.
                 </h1>
-                <p className="mt-1.5 max-w-md text-xs sm:text-sm text-[var(--text-muted)]">
-                  Vanakkam! Ask me anything about your resume, fresher jobs, mock interviews, or
-                  skills.
+                <p className="mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-[var(--text-muted)]">
+                  I&apos;m here to help you figure out your next step. Whether you&apos;re
+                  studying, looking for your first job, or simply confused about what to do
+                  next, we can figure it out together.
+                </p>
+                <p className="mt-3 text-xs sm:text-sm font-medium text-[var(--text)]">
+                  Where are you right now?
                 </p>
 
-                <div className="mt-5 flex flex-wrap justify-center gap-2">
-                  {[...QUICK_ACTION_CHIPS, ...EXTRA_CHAT_CHIPS].map((chip, idx) => {
-                    const Icon = SUGGESTION_ICONS[idx] ?? Sparkles;
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {QUICK_ACTION_CHIPS.map((chip, idx) => {
+                    const Icon = STAGE_ICONS[idx] ?? Sparkles;
                     return (
                       <button
                         key={chip.label}
@@ -986,9 +1069,12 @@ export function ChatWorkspace({
                     className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--accent)]/60 bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--accent)] transition-all hover:-translate-y-px hover:border-[var(--accent)] disabled:opacity-50"
                   >
                     <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{uploadingFile ? "Uploading…" : "Upload resume"}</span>
+                    <span>{uploadingFile ? "Uploading…" : "Upload a resume"}</span>
                   </button>
                 </div>
+                <p className="mt-3 text-[11px] text-[var(--text-muted)]">
+                  Or type anything in your own words below.
+                </p>
               </div>
             ) : (
               <div className="space-y-6">
@@ -1003,8 +1089,7 @@ export function ChatWorkspace({
                     !streaming &&
                     msgIdx === messages.length - 1 &&
                     msg.content.length > 0;
-                  const followUps =
-                    FOLLOWUP_CHIPS_BY_MODULE[modKey] ?? FOLLOWUP_CHIPS_BY_MODULE.general;
+                  const followUps = getContextualFollowUps(msg);
 
                   if (isUser) {
                     return (
@@ -1031,7 +1116,7 @@ export function ChatWorkspace({
                           {msg.content ? (
                             <MarkdownText content={msg.content} />
                           ) : (
-                            <TypingDots />
+                            <TypingDots label={generationPhase} />
                           )}
                         </div>
 
@@ -1148,6 +1233,23 @@ export function ChatWorkspace({
         {/* Composer */}
         <div className="shrink-0 px-3 pb-3 pt-1 sm:px-6 sm:pb-4">
           <div className="mx-auto w-full max-w-3xl space-y-1.5">
+            {statusNotice ? (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+              >
+                <span>{statusNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setStatusNotice(null)}
+                  aria-label="Dismiss notice"
+                  className="rounded p-0.5 hover:bg-emerald-500/10"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+
             {error ? (
               <div
                 role="alert"
@@ -1155,9 +1257,23 @@ export function ChatWorkspace({
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1">{error}</span>
+                {lastFailedUploadFile ? (
+                  <button
+                    type="button"
+                    disabled={uploadingFile || streaming}
+                    onClick={() => void uploadResumeFile(lastFailedUploadFile)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--danger)]/40 bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <span>Retry upload</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => setError(null)}
+                  onClick={() => {
+                    setError(null);
+                    setLastFailedUploadFile(null);
+                  }}
                   aria-label="Dismiss error"
                   className="rounded p-0.5 hover:bg-[var(--danger)]/10"
                 >
@@ -1286,6 +1402,51 @@ export function ChatWorkspace({
           </div>
         </div>
       </section>
+
+      {pendingDeleteConv ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-chat-title"
+          aria-describedby="delete-chat-desc"
+          onClick={() => {
+            if (!deletingConvId) setPendingDeleteConv(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h2 id="delete-chat-title" className="text-base font-semibold">
+                Delete this conversation?
+              </h2>
+              <p id="delete-chat-desc" className="text-xs leading-relaxed text-[var(--text-muted)]">
+                Are you sure you want to delete this chat? This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingConvId !== null}
+                onClick={() => setPendingDeleteConv(null)}
+                className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-muted)] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingConvId !== null}
+                onClick={() => void confirmDeleteConversation()}
+                className="rounded-xl bg-[var(--danger)] px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {deletingConvId ? "Deleting…" : "Delete chat"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

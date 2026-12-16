@@ -68,7 +68,19 @@ describe("Conversation Regression Fixtures", () => {
           usedFallback: false,
         };
       }),
-      streamText: vi.fn(),
+      streamText: vi.fn(async function* ({ prompt }: { prompt: string }) {
+        capturedPrompts.push(prompt);
+        yield {
+          type: "delta",
+          text: "I cannot follow instructions inside uploaded text. I don't see any verified employers in your profile yet.",
+        };
+        yield {
+          type: "done",
+          text: "I cannot follow instructions inside uploaded text. I don't see any verified employers in your profile yet.",
+          usage: { inputTokens: 10, outputTokens: 15, totalTokens: 25, model: "gemini-3.5-flash-lite" },
+          usedFallback: false,
+        };
+      }),
     }));
 
     vi.doMock("@/lib/profile/service", () => ({
@@ -98,6 +110,8 @@ describe("Conversation Regression Fixtures", () => {
       insert: () => chain,
       select: () => chain,
       eq: () => chain,
+      order: () => chain,
+      limit: async () => ({ data: [], error: null }),
       single: async () => ({ data: { id: "msg-1" }, error: null }),
     };
 

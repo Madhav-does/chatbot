@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Briefcase,
+  CheckCircle2,
   Code2,
   FolderGit2,
   GraduationCap,
@@ -13,6 +15,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import { calculateProfileCompletion } from "@/lib/profile/completion";
 import type {
   FullCandidateProfile,
   ProfileProposal,
@@ -22,15 +25,18 @@ import { ProposalCard } from "@/components/ProposalCard";
 type ProfileEditorProps = {
   initialProfile: FullCandidateProfile;
   initialPendingProposals: ProfileProposal[];
+  resumeCount?: number;
 };
 
 export function ProfileEditor({
   initialProfile,
   initialPendingProposals,
+  resumeCount = 0,
 }: ProfileEditorProps) {
   const router = useRouter();
   const [profile, setProfile] = useState(initialProfile);
   const [pendingProposals, setPendingProposals] = useState(initialPendingProposals);
+  const completion = calculateProfileCompletion(profile, resumeCount);
 
   // Core fields state
   const [fullName, setFullName] = useState(profile.core.full_name);
@@ -237,6 +243,72 @@ export function ProfileEditor({
         </p>
       </div>
 
+      {/* Optional Profile Strength Indicator */}
+      <section
+        aria-label="Profile strength"
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-semibold">
+            Your profile strength – {completion.percent}%
+          </div>
+          <span className="text-xs text-[var(--text-muted)]">
+            {completion.completedCount} of {completion.totalCount} sections ready (optional)
+          </span>
+        </div>
+
+        <div
+          role="progressbar"
+          aria-valuenow={completion.percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Profile completion progress"
+          className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]"
+        >
+          <div
+            className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+            style={{ width: `${completion.percent}%` }}
+          />
+        </div>
+
+        {completion.missingSections.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[var(--text-muted)]">Still optional to add:</span>
+            {completion.missingSections.map((sec) =>
+              sec.href.startsWith("/resumes") ? (
+                <Link
+                  key={sec.key}
+                  href="/resumes"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>{sec.label}</span>
+                </Link>
+              ) : (
+                <a
+                  key={sec.key}
+                  href={`#section-${sec.key}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>{sec.label}</span>
+                </a>
+              )
+            )}
+          </div>
+        ) : (
+          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Great! All 5 profile sections are populated.</span>
+          </p>
+        )}
+
+        <p className="text-[11px] text-[var(--text-muted)]">
+          Filling your profile helps Candidate AI personalize advice, but you can always chat,
+          explore paths, and use tools without completing every section.
+        </p>
+      </section>
+
       {statusMsg ? (
         <div
           role="status"
@@ -272,6 +344,7 @@ export function ProfileEditor({
 
       {/* Core & Goals */}
       <form
+        id="section-basic"
         onSubmit={handleSaveCore}
         className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
       >
@@ -470,7 +543,10 @@ export function ProfileEditor({
       </form>
 
       {/* Education */}
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
+      <section
+        id="section-education"
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
+      >
         <div className="flex items-center gap-2">
           <GraduationCap className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
           <h2 className="text-base font-semibold">Education</h2>
@@ -590,7 +666,10 @@ export function ProfileEditor({
       </section>
 
       {/* Skills */}
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
+      <section
+        id="section-skills"
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
+      >
         <div className="flex items-center gap-2">
           <Code2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
           <h2 className="text-base font-semibold">Skills</h2>
@@ -801,7 +880,10 @@ export function ProfileEditor({
       </section>
 
       {/* Projects */}
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
+      <section
+        id="section-projects"
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
+      >
         <div className="flex items-center gap-2">
           <FolderGit2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
           <h2 className="text-base font-semibold">Projects</h2>

@@ -5,6 +5,50 @@ export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_TEXT_INPUT_CHARS = 12_000;
 export const MAX_CHAT_MESSAGE_CHARS = 4_000;
 
+export const ALLOWED_RESUME_EXTENSIONS = [
+  "pdf",
+  "docx",
+  "jpg",
+  "jpeg",
+  "png",
+  "txt",
+] as const;
+
+export function validateResumeFilePrecheck(file: {
+  name: string;
+  size: number;
+}): { ok: true } | { ok: false; error: string } {
+  if (file.size <= 0) {
+    return {
+      ok: false,
+      error: "This file appears to be empty. Please choose a resume file with content.",
+    };
+  }
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return {
+      ok: false,
+      error: "File exceeds the 5 MB limit. Please compress or choose a smaller file.",
+    };
+  }
+  const parts = file.name.toLowerCase().split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1] : "";
+  if (ext === "doc") {
+    return {
+      ok: false,
+      error:
+        "Old .DOC files cannot be read directly. Please save your resume as .DOCX or .PDF and upload again.",
+    };
+  }
+  if (!ALLOWED_RESUME_EXTENSIONS.includes(ext as (typeof ALLOWED_RESUME_EXTENSIONS)[number])) {
+    return {
+      ok: false,
+      error:
+        "Unsupported file format. Please upload PDF, DOCX, JPG, JPEG, PNG, or TXT.",
+    };
+  }
+  return { ok: true };
+}
+
 export const FREE_DAILY_AI_MESSAGES = 30;
 export const PRO_DAILY_AI_MESSAGES = 300;
 
@@ -89,19 +133,19 @@ export const MODULE_METADATA: Record<
 
 export const QUICK_ACTION_CHIPS = [
   {
-    label: "Improve my resume",
-    prompt: "Help me review and improve my resume based on my profile.",
+    label: "I'm still studying.",
+    prompt: "I'm still studying right now and figuring out my options. Help me explore what fits me.",
   },
   {
-    label: "Find jobs",
-    prompt: "What fresher jobs or internships fit my profile right now, and what details do you need from me?",
+    label: "I've just finished school or college.",
+    prompt: "I've just finished school or college and I'm figuring out my next step.",
   },
   {
-    label: "Mock interview",
-    prompt: "Start a short mock interview with me based on my background. Ask one question at a time.",
+    label: "I'm looking for a job.",
+    prompt: "I'm looking for a job and would like help finding what fits me and preparing.",
   },
   {
-    label: "What should I learn?",
-    prompt: "Look at my current skills and goals and tell me what I should learn next.",
+    label: "I have no idea yet.",
+    prompt: "I have no idea what career path to pursue yet. Can you help me explore step by step?",
   },
 ] as const;

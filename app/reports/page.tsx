@@ -7,6 +7,8 @@ import { DpdpConsentGate } from "@/components/DpdpConsentGate";
 import { SetupNotice } from "@/components/SetupNotice";
 import { getAuthPageContext } from "@/lib/server/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { getFullCandidateProfile } from "@/lib/profile/service";
+import { calculateProfileCompletion } from "@/lib/profile/completion";
 
 async function ReportsContent() {
   const ctx = await getAuthPageContext();
@@ -25,30 +27,50 @@ async function ReportsContent() {
   }
 
   const supabase = await createServerSupabaseClient();
-  const [interviewsRes, assessmentsRes, roadmapsRes] = await Promise.all([
-    supabase
-      .from("interview_sessions")
-      .select("*")
-      .eq("user_id", ctx.user.id)
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("skill_assessments")
-      .select("*")
-      .eq("user_id", ctx.user.id)
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("career_roadmaps")
-      .select("*")
-      .eq("user_id", ctx.user.id)
-      .order("created_at", { ascending: false })
-      .limit(5),
-  ]);
+  const [interviewsRes, assessmentsRes, roadmapsRes, profile, resumesRes, expProjectsRes] =
+    await Promise.all([
+      supabase
+        .from("interview_sessions")
+        .select("*")
+        .eq("user_id", ctx.user.id)
+        .order("created_at", { ascending: false })
+        .limit(15),
+      supabase
+        .from("skill_assessments")
+        .select("*")
+        .eq("user_id", ctx.user.id)
+        .order("created_at", { ascending: false })
+        .limit(15),
+      supabase
+        .from("career_roadmaps")
+        .select("*")
+        .eq("user_id", ctx.user.id)
+        .order("created_at", { ascending: false })
+        .limit(5),
+      getFullCandidateProfile(supabase, ctx.user.id),
+      supabase
+        .from("resumes")
+        .select("id, ats_score")
+        .eq("user_id", ctx.user.id),
+      supabase
+        .from("experience_projects")
+        .select("id, status")
+        .eq("user_id", ctx.user.id),
+    ]);
 
   const interviews = interviewsRes.data ?? [];
   const assessments = assessmentsRes.data ?? [];
   const roadmaps = roadmapsRes.data ?? [];
+  const resumesList = resumesRes.data ?? [];
+  const completion = calculateProfileCompletion(profile, resumesList.length);
+  const topAts = resumesList.reduce<number | null>(
+    (best, r) => (typeof r.ats_score === "number" && (best === null || r.ats_score > best) ? r.ats_score : best),
+    null
+  );
+  const completedProjects = (expProjectsRes.data ?? []).filter(
+    (p) => p.status === "completed" || p.status === "submitted"
+  ).length;
+  const totalProjectsRecorded = Math.max(profile.projects.length, completedProjects);
 
   return (
     <AppShell
@@ -72,6 +94,53 @@ async function ReportsContent() {
             <span>Practice in Chat</span>
           </Link>
         </div>
+
+        {/* Compact Career Progress Overview */}
+        <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Career Progress Overview</h2>
+            <span className="text-xs text-[var(--text-muted)]">
+              Goal: {profile.core.career_goals.trim() || "Exploring options"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <Link
+              href="/profile"
+              className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1 hover:border-[var(--accent)] transition-colors"
+            >
+              <div className="text-[11px] text-[var(--text-muted)]">Profile strength</div>
+              <div className="text-base font-semibold">{completion.percent}%</div>
+            </Link>
+            <Link
+              href="/resumes"
+              className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1 hover:border-[var(--accent)] transition-colors"
+            >
+              <div className="text-[11px] text-[var(--text-muted)]">Resume readiness</div>
+              <div className="text-base font-semibold">
+                {resumesList.length === 0
+                  ? "None yet"
+                  : topAts !== null
+                  ? `ATS ${topAts}/100`
+                  : `${resumesList.length} saved`}
+              </div>
+            </Link>
+            <Link
+              href="/profile#section-skills"
+              className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1 hover:border-[var(--accent)] transition-colors"
+            >
+              <div className="text-[11px] text-[var(--text-muted)]">Skills &amp; Projects</div>
+              <div className="text-base font-semibold">
+                {profile.skills.length} skills · {totalProjectsRecorded} projects
+              </div>
+            </Link>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1">
+              <div className="text-[11px] text-[var(--text-muted)]">Practice sessions</div>
+              <div className="text-base font-semibold">
+                {interviews.length} interviews · {assessments.length} quizzes
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Mock Interview History */}
         <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-3">

@@ -11,7 +11,10 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { MAX_TEXT_INPUT_CHARS } from "@/lib/constants";
+import {
+  MAX_TEXT_INPUT_CHARS,
+  validateResumeFilePrecheck,
+} from "@/lib/constants";
 import type {
   ProfileProposal,
   ResumeContent,
@@ -38,6 +41,9 @@ export function ResumesWorkspace({
   const [newTitle, setNewTitle] = useState("");
   const [newRoleTarget, setNewRoleTarget] = useState("Software Trainee");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadStage, setUploadStage] = useState<
+    "idle" | "selected" | "uploading" | "parsing" | "success" | "error"
+  >("idle");
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
 
@@ -63,14 +69,35 @@ export function ResumesWorkspace({
     }
   }
 
-  async function handleUpload(e: React.FormEvent) {
-    e.preventDefault();
-    if (!uploadFile) {
-      setErrorMsg("Please select a PDF, DOCX, JPG, PNG, or TXT file first.");
+  function handleFileSelected(file: File | null) {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    if (!file) {
+      setUploadFile(null);
+      setUploadStage("idle");
+      return;
+    }
+    const precheck = validateResumeFilePrecheck(file);
+    if (!precheck.ok) {
+      setUploadFile(null);
+      setUploadStage("error");
+      setErrorMsg(precheck.error);
+      return;
+    }
+    setUploadFile(file);
+    setUploadStage("selected");
+  }
+
+  async function runUpload() {
+    if (!uploadFile || uploading) {
+      if (!uploadFile) {
+        setErrorMsg("Please select a PDF, DOCX, JPG, PNG, or TXT file first.");
+      }
       return;
     }
 
     setUploading(true);
+    setUploadStage("uploading");
     setErrorMsg(null);
     setStatusMsg(null);
 
@@ -80,13 +107,15 @@ export function ResumesWorkspace({
       formData.append("role_target", newRoleTarget || "General / Master");
       formData.append("is_master", String(resumes.length === 0));
 
+      setUploadStage("parsing");
       const res = await fetch("/api/resumes/upload", {
         method: "POST",
         body: formData,
       });
-      const json = await res.json();
-      if (!res.ok) {
-        setErrorMsg(json.error ?? "Could not parse uploaded file.");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.resume) {
+        setUploadStage("error");
+        setErrorMsg(json?.error ?? "Could not parse uploaded file. Please try again.");
         return;
       }
 
@@ -94,15 +123,22 @@ export function ResumesWorkspace({
         setProposals((prev) => [json.proposal as ProfileProposal, ...prev]);
       }
       setUploadFile(null);
+      setUploadStage("success");
       await refreshResumes(json.resume.id);
       setStatusMsg(
         "Resume uploaded and parsed! Review the extracted profile suggestion below before saving it to your Master Profile."
       );
     } catch {
-      setErrorMsg("Network error while uploading resume.");
+      setUploadStage("error");
+      setErrorMsg("Network error while uploading resume. Click Retry Upload to try again.");
     } finally {
       setUploading(false);
     }
+  }
+
+  async function handleUpload(e: React.FormEvent) {
+    e.preventDefault();
+    await runUpload();
   }
 
   async function handleCreateFromProfile(e: React.FormEvent) {
@@ -291,18 +327,34 @@ export function ResumesWorkspace({
           <input
             type="file"
             accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.txt"
-            onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => handleFileSelected(e.target.files?.[0] ?? null)}
             aria-label="Choose resume file"
             className="block w-full text-xs file:mr-3 file:rounded-lg file:border file:border-[var(--border)] file:bg-[var(--surface-muted)] file:px-3 file:py-1.5 file:text-xs file:font-medium"
           />
-          <button
-            type="submit"
-            disabled={uploading || !uploadFile}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{uploading ? "Parsing Resume..." : "Upload & Parse"}</span>
-          </button>
+          {uploadFile ? (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Ready: <span className="font-medium text-[var(--text)]">{uploadFile.name}</span> (
+              {Math.max(1, Math.round(uploadFile.size / 1024))} KB)
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              disabled={uploading || !uploadFile}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {uploadStage === "uploading"
+                  ? "Uploading file…"
+                  : uploadStage === "parsing"
+                  ? "Reading & parsing…"
+                  : uploadStage === "error" && uploadFile
+                  ? "Retry Upload & Parse"
+                  : "Upload & Parse"}
+              </span>
+            </button>
+          </div>
         </form>
 
         <form

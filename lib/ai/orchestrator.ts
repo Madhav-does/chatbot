@@ -135,6 +135,45 @@ export type OrchestratorStreamEvent =
     }
   | { type: "error"; message: string };
 
+function detectFastRoute(
+  userMessage: string,
+  historyLength: number
+): { module: OrchestratorModule; reason: string; may_update_profile: boolean } | null {
+  const clean = userMessage.trim();
+  const lower = clean.toLowerCase();
+
+  // Pure greetings / acknowledgements never need a router LLM roundtrip
+  if (
+    /^(hi|hello|hey|hii+|helo|vanakkam|namaste|good\s+(morning|afternoon|evening)|thanks|thank\s+you|ok|okay|cool|sure|got\s+it)[!.,\s]*$/i.test(
+      clean
+    )
+  ) {
+    return {
+      module: "general",
+      reason: "Fast greeting response",
+      may_update_profile: false,
+    };
+  }
+
+  // Exact beginner stage opener chips without specific personal details to save yet
+  if (
+    historyLength === 0 &&
+    (lower.startsWith("i have no idea what career path") ||
+      lower === "i have no idea yet." ||
+      lower.startsWith("i'm still studying right now and figuring out") ||
+      lower.startsWith("i've just finished school or college and i'm figuring out") ||
+      lower.startsWith("i'm looking for a job and would like help"))
+  ) {
+    return {
+      module: lower.includes("job") ? "jobs" : "career",
+      reason: "Beginner stage exploration",
+      may_update_profile: false,
+    };
+  }
+
+  return null;
+}
+
 export async function runOrchestratorTurn(params: {
   supabase: SupabaseClient;
   userId: string;
@@ -160,8 +199,56 @@ export async function runOrchestratorTurn(params: {
     emit,
   } = params;
 
-  const profile = await getFullCandidateProfile(supabase, userId);
-  const profileSnapshot = formatProfileForPrompt(profile);
+  const loadRecentResumes = async () => {
+    try {
+      const q = supabase
+        .from("resumes")
+        .select("id, title, role_target, is_master, ats_score, content, raw_extracted_text")
+        .eq("user_id", userId);
+      if (typeof q.order === "function") {
+        return await q
+          .order("is_master", { ascending: false })
+          .order("updated_at", { ascending: false })
+          .limit(2);
+      }
+      return { data: [] };
+    } catch {
+      return { data: [] };
+    }
+  };
+
+  const [profile, savedResumesRes] = await Promise.all([
+    getFullCandidateProfile(supabase, userId),
+    loadRecentResumes(),
+  ]);
+
+  const savedResumes = savedResumesRes.data ?? [];
+  const resumeSummaryBlock =
+    savedResumes.length > 0
+      ? "\nSaved Resumes:\n" +
+        savedResumes
+          .map((r) => {
+            const c = (r.content ?? {}) as {
+              full_name?: string;
+              skills?: string[];
+              summary?: string;
+            };
+            const excerpt =
+              typeof r.raw_extracted_text === "string" && r.raw_extracted_text.trim()
+                ? r.raw_extracted_text.trim().slice(0, 1800)
+                : "";
+            return `- "${r.title}" (role: ${r.role_target}, master: ${Boolean(r.is_master)}, ats: ${
+              r.ats_score ?? "not checked"
+            }, skills: ${(c.skills ?? []).slice(0, 12).join(", ") || "none"}${
+              excerpt
+                ? `, content: ${wrapUntrustedInput("saved_resume_excerpt", excerpt.replace(/\s+/g, " "))}`
+                : ""
+            })`;
+          })
+          .join("\n")
+      : "\nSaved Resumes: none uploaded or created yet";
+
+  const profileSnapshot = `${formatProfileForPrompt(profile)}${resumeSummaryBlock}`;
   const voiceNote = voiceMetrics
     ? `\n\n[Browser speech-to-text estimate for this message: ~${voiceMetrics.wpmEstimate} WPM, ${voiceMetrics.fillerCount} filler words]`
     : "";
@@ -171,34 +258,39 @@ export async function runOrchestratorTurn(params: {
     inputTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
   };
 
-  // Step 1: Route via structured JSON + Zod validation with graceful fallback
-  const routerResult = await generateJSON({
-    systemInstruction: buildOrchestratorRouterPrompt(profileSnapshot),
-    prompt: safeUserInput,
-    history: history.slice(-6),
-    schema: OrchestratorDecisionSchema,
-    schemaName: "OrchestratorDecision",
-    signal,
-    fallback: {
-      module: "general" as const,
-      reason: "Fallback career manager routing",
-      may_update_profile: false,
-    },
-  });
+  let usedFallback = false;
+  const fastDecision = detectFastRoute(userMessage, history.length);
+  let decision = fastDecision;
 
-  let usedFallback = Boolean(routerResult.usedFallback);
+  if (!decision) {
+    // Route via structured JSON + Zod validation with graceful fallback
+    const routerResult = await generateJSON({
+      systemInstruction: buildOrchestratorRouterPrompt(profileSnapshot),
+      prompt: safeUserInput,
+      history: history.slice(-6),
+      schema: OrchestratorDecisionSchema,
+      schemaName: "OrchestratorDecision",
+      maxOutputTokens: 160,
+      signal,
+      fallback: {
+        module: "general" as const,
+        reason: "Fallback career manager routing",
+        may_update_profile: false,
+      },
+    });
 
-  totalUsage = {
-    inputTokens: totalUsage.inputTokens + routerResult.usage.inputTokens,
-    outputTokens: totalUsage.outputTokens + routerResult.usage.outputTokens,
-    totalTokens: totalUsage.totalTokens + routerResult.usage.totalTokens,
-    model: routerResult.usage.model,
-  };
-
-  const decision = routerResult.data;
+    usedFallback = Boolean(routerResult.usedFallback);
+    totalUsage = {
+      inputTokens: totalUsage.inputTokens + routerResult.usage.inputTokens,
+      outputTokens: totalUsage.outputTokens + routerResult.usage.outputTokens,
+      totalTokens: totalUsage.totalTokens + routerResult.usage.totalTokens,
+      model: routerResult.usage.model,
+    };
+    decision = routerResult.data;
+  }
 
   await supabase
     .from("chat_conversations")
@@ -312,8 +404,8 @@ export async function runOrchestratorTurn(params: {
           phone: latest.core.phone || "[+91 XXXXXXXXXX]",
           location:
             [latest.core.city, latest.core.state].filter(Boolean).join(", ") ||
-            "[City, Tamil Nadu]",
-          headline: latest.core.headline || `${args.role_target} Fresher`,
+            "[City, State]",
+          headline: latest.core.headline || args.role_target,
           summary:
             latest.core.summary ||
             "[Add 2 short sentences about your degree, key skills, and target role.]",
@@ -624,23 +716,82 @@ export async function runOrchestratorTurn(params: {
     }),
   ];
 
-  const needsToolAccess =
-    decision.may_update_profile ||
-    decision.module === "profile" ||
-    decision.module === "resume" ||
-    decision.module === "jobs" ||
-    decision.module === "career" ||
-    decision.module === "assessment" ||
-    decision.module === "experience" ||
-    decision.module === "interview";
+  const lowerMsg = userMessage.toLowerCase();
+  const activeToolNames = new Set<string>();
 
-  if (needsToolAccess) {
+  if (decision.may_update_profile) {
+    activeToolNames.add("propose_profile_update");
+  }
+
+  switch (decision.module) {
+    case "profile":
+      if (
+        decision.may_update_profile ||
+        /(show|view|check|read|saved|update|add|edit).*profile/i.test(lowerMsg)
+      ) {
+        activeToolNames.add("get_candidate_profile");
+        activeToolNames.add("propose_profile_update");
+      }
+      break;
+    case "resume":
+      if (
+        /(create|generate|make|build|export|pdf|docx|master|version|show.*resume|list.*resume|saved.*resume)/i.test(
+          lowerMsg
+        )
+      ) {
+        activeToolNames.add("get_saved_resumes");
+        activeToolNames.add("create_resume_from_profile");
+      }
+      break;
+    case "jobs":
+      if (
+        /(find|search|recommend|show|suggest|matching|job|internship|apprenticeship|opening|role|compare|eligible)/i.test(
+          lowerMsg
+        )
+      ) {
+        activeToolNames.add("search_jobs_for_candidate");
+      }
+      break;
+    case "career":
+      if (/(roadmap|learning plan|study plan|checklist|save.*plan)/i.test(lowerMsg)) {
+        activeToolNames.add("save_career_roadmap");
+      }
+      break;
+    case "assessment":
+      if (/(quiz|test|assess|practice|mcq|questions|evaluate)/i.test(lowerMsg)) {
+        activeToolNames.add("create_skill_assessment");
+      }
+      break;
+    case "experience":
+      if (/(suggest|recommend|project|internship|assignment|portfolio|save)/i.test(lowerMsg)) {
+        activeToolNames.add("save_experience_projects");
+        activeToolNames.add("search_jobs_for_candidate");
+      }
+      break;
+    case "interview":
+      // Stream opening interview questions immediately; save scores only when answering a turn
+      if (
+        history.length > 0 &&
+        !/(start|begin|give me|new).*(mock|interview)|ask me.*first/i.test(lowerMsg) &&
+        userMessage.trim().length > 20
+      ) {
+        activeToolNames.add("save_interview_turn_score");
+      }
+      break;
+    default:
+      break;
+  }
+
+  const selectedTools = tools.filter((t) => activeToolNames.has(t.name));
+
+  if (selectedTools.length > 0) {
     const toolRun = await withTools({
       systemInstruction: moduleSystemPrompt,
       prompt: safeUserInput,
       history,
-      tools,
+      tools: selectedTools,
       maxSteps: 4,
+      maxOutputTokens: 900,
       signal,
       onTextDelta: (delta) => emit({ type: "delta", text: delta }),
     });
@@ -658,6 +809,7 @@ export async function runOrchestratorTurn(params: {
       systemInstruction: moduleSystemPrompt,
       prompt: safeUserInput,
       history,
+      maxOutputTokens: 900,
       signal,
     })) {
       if (chunk.type === "delta") {

@@ -27,6 +27,7 @@ export type GenerateTextOptions = {
   history?: ChatTurn[];
   attachments?: AIAttachment[];
   temperature?: number;
+  maxOutputTokens?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 };
@@ -81,7 +82,7 @@ export class AIProviderError extends Error {
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash";
 export const EMERGENCY_FAST_MODEL = "gemini-3.5-flash-lite";
-export const DEFAULT_AI_TIMEOUT_MS = 15_000;
+export const DEFAULT_AI_TIMEOUT_MS = 20_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 function getGeminiClient(): {
@@ -322,6 +323,94 @@ function addUsage(a: AIUsage, b: AIUsage): AIUsage {
   };
 }
 
+function hasModelsApi(client: GoogleGenAI): boolean {
+  return (
+    typeof client.models?.generateContent === "function" &&
+    typeof client.models?.generateContentStream === "function"
+  );
+}
+
+type ModelPart =
+  | { text: string }
+  | { inlineData: { data: string; mimeType: string } }
+  | { functionCall?: unknown }
+  | { functionResponse: { name: string; id?: string; response: { output: unknown } } };
+
+type ModelContent = {
+  role: "user" | "model";
+  parts: ModelPart[];
+};
+
+function buildModelsContents(
+  history: ChatTurn[] | undefined,
+  prompt: string,
+  attachments?: AIAttachment[]
+): ModelContent[] {
+  const contents: ModelContent[] = [];
+  if (history && history.length > 0) {
+    for (const turn of history.slice(-12)) {
+      if (!turn.content.trim()) continue;
+      contents.push({
+        role: turn.role === "user" ? "user" : "model",
+        parts: [{ text: turn.content }],
+      });
+    }
+  }
+  const finalParts: ModelPart[] = [{ text: prompt }];
+  if (attachments && attachments.length > 0) {
+    for (const att of attachments) {
+      finalParts.push({
+        inlineData: {
+          data: att.base64Data,
+          mimeType: att.mimeType,
+        },
+      });
+    }
+  }
+  contents.push({ role: "user", parts: finalParts });
+  return contents;
+}
+
+function mapModelsUsage(
+  usageMetadata:
+    | {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      }
+    | undefined,
+  model: string
+): AIUsage {
+  const inputTokens = Number(usageMetadata?.promptTokenCount ?? 0);
+  const outputTokens = Number(usageMetadata?.candidatesTokenCount ?? 0);
+  const totalTokens = Number(usageMetadata?.totalTokenCount ?? inputTokens + outputTokens);
+  return {
+    inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+    outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+    totalTokens: Number.isFinite(totalTokens) ? totalTokens : 0,
+    model,
+  };
+}
+
+function assertModelsNotSafetyBlocked(response: {
+  promptFeedback?: { blockReason?: string };
+  candidates?: Array<{ finishReason?: string }>;
+}): void {
+  const blockReason = response.promptFeedback?.blockReason;
+  const finishReason = response.candidates?.[0]?.finishReason;
+  if (
+    blockReason ||
+    finishReason === "SAFETY" ||
+    finishReason === "PROHIBITED_CONTENT" ||
+    finishReason === "RECITATION"
+  ) {
+    throw new AIProviderError(
+      "SAFETY_BLOCKED",
+      "The AI could not complete this request due to safety filters. Try rephrasing your question calmly around your career goals."
+    );
+  }
+}
+
 function normalizeUpstreamError(err: unknown): Error {
   if (isAbortError(err)) return err instanceof Error ? err : new DOMException("Aborted", "AbortError");
   if (err instanceof AIProviderError) return err;
@@ -355,10 +444,49 @@ function normalizeUpstreamError(err: unknown): Error {
       "The AI service is temporarily busy (rate limit). Please wait a few seconds and try again."
     );
   }
+  if (/unable to process input|invalid_argument|document has no pages|password|corrupt|too many states/i.test(msg)) {
+    return new AIProviderError(
+      "UPSTREAM_ERROR",
+      "Could not read that file cleanly. Make sure the PDF, DOCX, image, or TXT is clear and not password-protected, then try again."
+    );
+  }
   return new AIProviderError(
     "UPSTREAM_ERROR",
     "Something went wrong while contacting the AI service. Please try again in a moment."
   );
+}
+
+const UNSUPPORTED_GEMINI_SCHEMA_KEYS = new Set([
+  "$schema",
+  "minItems",
+  "maxItems",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "pattern",
+  "format",
+]);
+
+/**
+ * Removes JSON Schema constraints (e.g. maxItems/minLength/format) that can blow up
+ * Gemini's structured-output state compiler while keeping full Zod validation on the server.
+ */
+export function sanitizeJsonSchemaForGemini(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(sanitizeJsonSchemaForGemini);
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (UNSUPPORTED_GEMINI_SCHEMA_KEYS.has(key)) continue;
+    out[key] = sanitizeJsonSchemaForGemini(value);
+  }
+  return out;
 }
 
 function stripJsonCodeFence(raw: string): string {
@@ -373,6 +501,34 @@ export async function generateText(
   const { client, model, fallbackModel } = getGeminiClient();
 
   try {
+    if (hasModelsApi(client)) {
+      const contents = buildModelsContents(options.history, options.prompt, options.attachments);
+      const { result: response, modelUsed, usedFallback } = await runWithRetryAndFallback({
+        primaryModel: model,
+        fallbackModel,
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        fn: (m) =>
+          client.models.generateContent({
+            model: m,
+            contents: contents as never,
+            config: {
+              systemInstruction: options.systemInstruction,
+              temperature: options.temperature ?? 0.4,
+              ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+              abortSignal: options.signal,
+            },
+          }),
+      });
+
+      assertModelsNotSafetyBlocked(response);
+      return {
+        text: response.text ?? "",
+        usage: mapModelsUsage(response.usageMetadata, modelUsed),
+        usedFallback,
+      };
+    }
+
     const { result: interaction, modelUsed, usedFallback } = await runWithRetryAndFallback({
       primaryModel: model,
       fallbackModel,
@@ -385,6 +541,9 @@ export async function generateText(
           input: buildConversationInput(options.history, options.prompt, options.attachments),
           generation_config: {
             temperature: options.temperature ?? 0.4,
+            ...(options.maxOutputTokens
+              ? { max_output_tokens: options.maxOutputTokens }
+              : {}),
           },
           store: false,
         }),
@@ -406,9 +565,9 @@ export async function generateJSON<T>(
   options: GenerateJSONOptions<T>
 ): Promise<{ data: T; usage: AIUsage; usedFallback?: boolean }> {
   const { client, model, fallbackModel } = getGeminiClient();
-  const jsonSchema = z.toJSONSchema(options.schema) as Record<string, unknown>;
-  // Gemini Interactions API does not enforce $schema key at root; removing it avoids schema rejection.
-  delete jsonSchema.$schema;
+  const rawJsonSchema = z.toJSONSchema(options.schema) as Record<string, unknown>;
+  const jsonSchema = sanitizeJsonSchemaForGemini(rawJsonSchema) as Record<string, unknown>;
+  const useModelsApi = hasModelsApi(client);
 
   let cumulativeUsage: AIUsage = {
     inputTokens: 0,
@@ -426,40 +585,73 @@ export async function generateJSON<T>(
         ? options.prompt
         : `${options.prompt}\n\nIMPORTANT: Your previous JSON response failed validation (${lastParseError}). Return strictly valid JSON matching the requested schema.`;
 
-    const promptInput = buildConversationInput(
-      options.history,
-      promptText,
-      options.attachments
-    );
-
     try {
-      const { result: interaction, modelUsed, usedFallback } = await runWithRetryAndFallback({
-        primaryModel: model,
-        fallbackModel,
-        timeoutMs: options.timeoutMs,
-        signal: options.signal,
-        fn: (m) =>
-          client.interactions.create({
-            model: m,
-            system_instruction: options.systemInstruction,
-            input: promptInput,
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: jsonSchema,
-            },
-            generation_config: {
-              temperature: options.temperature ?? 0.2,
-            },
-            store: false,
-          }),
-      });
+      let rawOutputText = "";
+      if (useModelsApi) {
+        const contents = buildModelsContents(options.history, promptText, options.attachments);
+        const { result: response, modelUsed, usedFallback } = await runWithRetryAndFallback({
+          primaryModel: model,
+          fallbackModel,
+          timeoutMs: options.timeoutMs,
+          signal: options.signal,
+          fn: (m) =>
+            client.models.generateContent({
+              model: m,
+              contents: contents as never,
+              config: {
+                systemInstruction: options.systemInstruction,
+                responseMimeType: "application/json",
+                responseJsonSchema: jsonSchema,
+                temperature: options.temperature ?? 0.2,
+                ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+                abortSignal: options.signal,
+              },
+            }),
+        });
+        if (usedFallback) modelFallbackUsed = true;
+        assertModelsNotSafetyBlocked(response);
+        cumulativeUsage = addUsage(
+          cumulativeUsage,
+          mapModelsUsage(response.usageMetadata, modelUsed)
+        );
+        rawOutputText = response.text ?? "";
+      } else {
+        const promptInput = buildConversationInput(
+          options.history,
+          promptText,
+          options.attachments
+        );
+        const { result: interaction, modelUsed, usedFallback } = await runWithRetryAndFallback({
+          primaryModel: model,
+          fallbackModel,
+          timeoutMs: options.timeoutMs,
+          signal: options.signal,
+          fn: (m) =>
+            client.interactions.create({
+              model: m,
+              system_instruction: options.systemInstruction,
+              input: promptInput,
+              response_format: {
+                type: "text",
+                mime_type: "application/json",
+                schema: jsonSchema,
+              },
+              generation_config: {
+                temperature: options.temperature ?? 0.2,
+                ...(options.maxOutputTokens
+                  ? { max_output_tokens: options.maxOutputTokens }
+                  : {}),
+              },
+              store: false,
+            }),
+        });
+        if (usedFallback) modelFallbackUsed = true;
+        assertNotSafetyBlocked(interaction);
+        cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, modelUsed));
+        rawOutputText = interaction.output_text ?? "";
+      }
 
-      if (usedFallback) modelFallbackUsed = true;
-      assertNotSafetyBlocked(interaction);
-
-      cumulativeUsage = addUsage(cumulativeUsage, mapUsage(interaction.usage, modelUsed));
-      const rawText = stripJsonCodeFence(interaction.output_text ?? "");
+      const rawText = stripJsonCodeFence(rawOutputText);
       const parsedJson = JSON.parse(rawText);
       const validated = options.schema.safeParse(parsedJson);
 
@@ -519,6 +711,51 @@ export async function* streamText(
   const { client, model, fallbackModel } = getGeminiClient();
 
   try {
+    if (hasModelsApi(client)) {
+      const contents = buildModelsContents(options.history, options.prompt, options.attachments);
+      const { result: stream, modelUsed, usedFallback } = await runWithRetryAndFallback({
+        primaryModel: model,
+        fallbackModel,
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        fn: (m) =>
+          client.models.generateContentStream({
+            model: m,
+            contents: contents as never,
+            config: {
+              systemInstruction: options.systemInstruction,
+              temperature: options.temperature ?? 0.5,
+              ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+              abortSignal: options.signal,
+            },
+          }),
+      });
+
+      let fullText = "";
+      let usage: AIUsage = {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        model: modelUsed,
+      };
+
+      for await (const chunk of stream) {
+        if (options.signal?.aborted) break;
+        assertModelsNotSafetyBlocked(chunk);
+        const text = chunk.text ?? "";
+        if (text.length > 0) {
+          fullText += text;
+          yield { type: "delta", text };
+        }
+        if (chunk.usageMetadata) {
+          usage = mapModelsUsage(chunk.usageMetadata, modelUsed);
+        }
+      }
+
+      yield { type: "done", text: fullText, usage, usedFallback };
+      return;
+    }
+
     const { result: stream, modelUsed, usedFallback } = await runWithRetryAndFallback({
       primaryModel: model,
       fallbackModel,
@@ -531,6 +768,9 @@ export async function* streamText(
           input: buildConversationInput(options.history, options.prompt),
           generation_config: {
             temperature: options.temperature ?? 0.5,
+            ...(options.maxOutputTokens
+              ? { max_output_tokens: options.maxOutputTokens }
+              : {}),
           },
           stream: true,
           store: false,
@@ -572,8 +812,9 @@ export async function withTools(
 
   const toolMap = new Map(options.tools.map((t) => [t.name, t]));
   const toolDeclarations = options.tools.map((t) => {
-    const params = z.toJSONSchema(t.parametersSchema) as Record<string, unknown>;
-    delete params.$schema;
+    const params = sanitizeJsonSchemaForGemini(
+      z.toJSONSchema(t.parametersSchema)
+    ) as Record<string, unknown>;
     return {
       type: "function" as const,
       name: t.name,
@@ -591,6 +832,165 @@ export async function withTools(
   const toolsUsed: string[] = [];
 
   try {
+    if (hasModelsApi(client)) {
+      const contents: unknown[] = buildModelsContents(
+        options.history,
+        options.prompt,
+        options.attachments
+      );
+      const functionDeclarations = toolDeclarations.map((td) => ({
+        name: td.name,
+        description: td.description,
+        parametersJsonSchema: td.parameters,
+      }));
+
+      let activeModel = model;
+      let usedFallback = false;
+      let finalText = "";
+
+      for (let stepIdx = 0; stepIdx <= maxSteps; stepIdx++) {
+        if (options.signal?.aborted) break;
+
+        const { result: stream, modelUsed, usedFallback: stepFallback } =
+          await runWithRetryAndFallback({
+            primaryModel: activeModel,
+            fallbackModel,
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+            fn: (m) =>
+              client.models.generateContentStream({
+                model: m,
+                contents: contents as never,
+                config: {
+                  systemInstruction: options.systemInstruction,
+                  tools: [{ functionDeclarations }],
+                  temperature: options.temperature ?? 0.4,
+                  ...(options.maxOutputTokens
+                    ? { maxOutputTokens: options.maxOutputTokens }
+                    : {}),
+                  abortSignal: options.signal,
+                },
+              }),
+          });
+
+        activeModel = modelUsed;
+        if (stepFallback) usedFallback = true;
+
+        let stepText = "";
+        let stepUsage: AIUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, model: activeModel };
+        const stepFunctionCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> = [];
+        const modelParts: Array<Record<string, unknown>> = [];
+
+        for await (const chunk of stream) {
+          if (options.signal?.aborted) break;
+          assertModelsNotSafetyBlocked(chunk);
+
+          if (chunk.text) {
+            stepText += chunk.text;
+            options.onTextDelta?.(chunk.text);
+          }
+          if (chunk.functionCalls && chunk.functionCalls.length > 0) {
+            for (const fc of chunk.functionCalls) {
+              stepFunctionCalls.push(fc);
+            }
+          }
+          const candParts = chunk.candidates?.[0]?.content?.parts;
+          if (candParts && candParts.length > 0) {
+            for (const p of candParts) {
+              modelParts.push(p as Record<string, unknown>);
+            }
+          }
+          if (chunk.usageMetadata) {
+            stepUsage = mapModelsUsage(chunk.usageMetadata, activeModel);
+          }
+        }
+
+        cumulativeUsage = addUsage(cumulativeUsage, stepUsage);
+
+        if (stepFunctionCalls.length === 0 || stepIdx === maxSteps) {
+          finalText = stepText;
+          break;
+        }
+
+        contents.push({
+          role: "model",
+          parts:
+            modelParts.length > 0
+              ? modelParts
+              : stepFunctionCalls.map((fc) => ({ functionCall: fc })),
+        });
+
+        const functionResponseParts: Array<Record<string, unknown>> = [];
+        for (const call of stepFunctionCalls) {
+          const callName = call.name ?? "";
+          const tool = toolMap.get(callName);
+          if (!tool) {
+            functionResponseParts.push({
+              functionResponse: {
+                name: callName,
+                id: call.id,
+                response: { output: { error: `Unknown tool: ${callName}` } },
+              },
+            });
+            continue;
+          }
+
+          const parsedArgs = tool.parametersSchema.safeParse(call.args ?? {});
+          if (!parsedArgs.success) {
+            functionResponseParts.push({
+              functionResponse: {
+                name: callName,
+                id: call.id,
+                response: {
+                  output: {
+                    error: "Invalid tool arguments",
+                    issues: parsedArgs.error.issues.map((i) => i.message),
+                  },
+                },
+              },
+            });
+            continue;
+          }
+
+          toolsUsed.push(callName);
+          try {
+            const toolResult = await tool.execute(parsedArgs.data);
+            functionResponseParts.push({
+              functionResponse: {
+                name: callName,
+                id: call.id,
+                response: { output: toolResult },
+              },
+            });
+          } catch (toolErr) {
+            functionResponseParts.push({
+              functionResponse: {
+                name: callName,
+                id: call.id,
+                response: {
+                  output: {
+                    error: toolErr instanceof Error ? toolErr.message : "Tool execution failed",
+                  },
+                },
+              },
+            });
+          }
+        }
+
+        contents.push({
+          role: "user",
+          parts: functionResponseParts,
+        });
+      }
+
+      return {
+        text: finalText,
+        usage: cumulativeUsage,
+        toolsUsed,
+        usedFallback,
+      };
+    }
+
     const initial = await runWithRetryAndFallback({
       primaryModel: model,
       fallbackModel,
@@ -604,6 +1004,9 @@ export async function withTools(
           tools: toolDeclarations,
           generation_config: {
             temperature: options.temperature ?? 0.4,
+            ...(options.maxOutputTokens
+              ? { max_output_tokens: options.maxOutputTokens }
+              : {}),
           },
           store: true,
         }),
@@ -700,6 +1103,9 @@ export async function withTools(
             input: functionResults,
             generation_config: {
               temperature: options.temperature ?? 0.4,
+              ...(options.maxOutputTokens
+                ? { max_output_tokens: options.maxOutputTokens }
+                : {}),
             },
             store: true,
           }),
