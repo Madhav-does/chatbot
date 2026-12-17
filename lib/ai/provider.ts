@@ -28,6 +28,7 @@ export type GenerateTextOptions = {
   attachments?: AIAttachment[];
   temperature?: number;
   maxOutputTokens?: number;
+  useSearchGrounding?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 };
@@ -714,23 +715,42 @@ export async function* streamText(
   try {
     if (hasModelsApi(client)) {
       const contents = buildModelsContents(options.history, options.prompt, options.attachments);
-      const { result: stream, modelUsed, usedFallback } = await runWithRetryAndFallback({
-        primaryModel: model,
-        fallbackModel,
-        timeoutMs: options.timeoutMs,
-        signal: options.signal,
-        fn: (m) =>
-          client.models.generateContentStream({
-            model: m,
-            contents: contents as never,
-            config: {
-              systemInstruction: options.systemInstruction,
-              temperature: options.temperature ?? 0.25,
-              ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-              abortSignal: options.signal,
-            },
-          }),
-      });
+      const wantsGrounding =
+        Boolean(options.useSearchGrounding) &&
+        process.env.GEMINI_ENABLE_SEARCH_GROUNDING === "true";
+
+      const runStreamCall = (withSearch: boolean) =>
+        runWithRetryAndFallback({
+          primaryModel: model,
+          fallbackModel,
+          timeoutMs: options.timeoutMs,
+          signal: options.signal,
+          fn: (m) =>
+            client.models.generateContentStream({
+              model: m,
+              contents: contents as never,
+              config: {
+                systemInstruction: options.systemInstruction,
+                ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
+                temperature: options.temperature ?? 0.25,
+                ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+                abortSignal: options.signal,
+              },
+            }),
+        });
+
+      let streamRun;
+      try {
+        streamRun = await runStreamCall(wantsGrounding);
+      } catch (groundErr) {
+        const msg = groundErr instanceof Error ? groundErr.message : String(groundErr);
+        if (wantsGrounding && (isQuotaErrorMessage(msg) || /search|grounding/i.test(msg))) {
+          streamRun = await runStreamCall(false);
+        } else {
+          throw groundErr;
+        }
+      }
+      const { result: stream, modelUsed, usedFallback } = streamRun;
 
       let fullText = "";
       let usage: AIUsage = {

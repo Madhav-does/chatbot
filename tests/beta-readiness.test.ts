@@ -10,6 +10,7 @@ import {
 import { validateResumeFilePrecheck } from "@/lib/constants";
 import { calculateProfileCompletion } from "@/lib/profile/completion";
 import { sanitizeProposedProfileChanges } from "@/lib/profile/service";
+import { ROLE_AND_INTERVIEW_BANK, searchCareerBank } from "@/lib/knowledge/career-bank";
 import { generateResumePdf } from "@/lib/resumes/export";
 import {
   FullCandidateProfile,
@@ -198,5 +199,19 @@ describe("Beta Readiness Upgrades", () => {
     expect(clean.add_experiences?.[0]?.kind).toBe("internship");
     expect(clean.add_experiences?.[0]?.highlights[0]).toHaveLength(1000);
     expect(clean.add_skills).toHaveLength(30);
+  });
+
+  it("provides structured role requirements, company rounds, and interview questions across diverse fields", () => {
+    expect(ROLE_AND_INTERVIEW_BANK.length).toBeGreaterThanOrEqual(14);
+    const dataRoles = searchCareerBank("Power BI SQL data analyst", 2);
+    expect(dataRoles[0]?.id).toBe("data-analyst");
+    expect(dataRoles[0]?.mustHaveSkills.length).toBeGreaterThan(2);
+    expect(dataRoles[0]?.interviewQuestions.length).toBeGreaterThanOrEqual(3);
+
+    const commerceRoles = searchCareerBank("B.Com Tally accounting GST", 2);
+    expect(commerceRoles[0]?.id).toBe("finance-accounting");
+
+    const coreRoles = searchCareerBank("mechanical CAD embedded", 2);
+    expect(coreRoles[0]?.id).toBe("core-engineering");
   });
 });

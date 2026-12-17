@@ -19,6 +19,7 @@ import {
   sanitizeProposedProfileChanges,
 } from "@/lib/profile/service";
 import { jobSource, scoreJobAgainstProfile } from "@/lib/jobs/source";
+import { fetchCompanyOverview, searchCareerBank } from "@/lib/knowledge/career-bank";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import {
   OrchestratorDecisionSchema,
@@ -60,6 +61,11 @@ const CreateResumeArgsSchema = z.object({
 const JobSearchArgsSchema = z.object({
   kind: z.enum(["all", "job", "internship", "apprenticeship", "assignment"]).default("all"),
   search: z.string().max(100).optional().default(""),
+});
+
+const LookupRoleGuideArgsSchema = z.object({
+  query: z.string().trim().min(1).max(120),
+  company: z.string().trim().max(80).optional().default(""),
 });
 
 const SaveRoadmapArgsSchema = z.object({
@@ -760,6 +766,23 @@ export async function runOrchestratorTurn(params: {
         };
       },
     }),
+    defineTool({
+      name: "lookup_role_and_interview_guide",
+      description:
+        "Look up structured role requirements, must-have vs good-to-have skills, typical hiring rounds across service/product/startup companies, vetted technical/HR interview questions, and optional factual company overview.",
+      parametersSchema: LookupRoleGuideArgsSchema,
+      execute: async (args) => {
+        const roles = searchCareerBank(args.query, 2);
+        const companyOverview = args.company.trim()
+          ? await fetchCompanyOverview(args.company)
+          : null;
+        return {
+          roles,
+          companyOverview,
+          note: "Hiring rounds are typical industry patterns, not guarantees for every opening.",
+        };
+      },
+    }),
   ];
 
   const lowerMsg = userMessage.toLowerCase();
@@ -797,10 +820,16 @@ export async function runOrchestratorTurn(params: {
       ) {
         activeToolNames.add("search_jobs_for_candidate");
       }
+      if (/(requirement|company|companies|hiring|round|interview|prepare|skills needed)/i.test(lowerMsg)) {
+        activeToolNames.add("lookup_role_and_interview_guide");
+      }
       break;
     case "career":
       if (/(roadmap|learning plan|study plan|checklist|save.*plan)/i.test(lowerMsg)) {
         activeToolNames.add("save_career_roadmap");
+      }
+      if (/(requirement|company|companies|hiring|rounds|interview|zoho|tcs|infosys|freshworks|google|amazon|microsoft|swiggy|flipkart|accenture|deloitte|what do.*require|skills for)/i.test(lowerMsg)) {
+        activeToolNames.add("lookup_role_and_interview_guide");
       }
       break;
     case "assessment":
@@ -815,7 +844,14 @@ export async function runOrchestratorTurn(params: {
       }
       break;
     case "interview":
-      // Stream opening interview questions immediately; save scores only when answering a turn
+      if (
+        /(question|questions|round|rounds|company|companies|require|prepare|zoho|tcs|infosys|freshworks|google|amazon|microsoft|swiggy|flipkart|accenture|deloitte|mock|interview)/i.test(
+          lowerMsg
+        )
+      ) {
+        activeToolNames.add("lookup_role_and_interview_guide");
+      }
+      // Save scores when answering an actual turn
       if (
         history.length > 0 &&
         !/(start|begin|give me|new).*(mock|interview)|ask me.*first/i.test(lowerMsg) &&
@@ -856,6 +892,9 @@ export async function runOrchestratorTurn(params: {
       prompt: safeUserInput,
       history,
       maxOutputTokens: 900,
+      useSearchGrounding: /(company|companies|hiring|rounds|interview|requirement|salary|latest)/i.test(
+        lowerMsg
+      ),
       signal,
     })) {
       if (chunk.type === "delta") {
