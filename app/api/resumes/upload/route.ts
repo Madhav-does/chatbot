@@ -1,94 +1,112 @@
 import { NextResponse } from "next/server";
 import mammoth from "mammoth";
-import { z } from "zod";
 import { MAX_TEXT_INPUT_CHARS, STORAGE_BUCKET } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON, type AIAttachment } from "@/lib/ai/provider";
 import { buildResumeParserPrompt } from "@/lib/ai/prompts";
+import { sanitizeProposedProfileChanges } from "@/lib/profile/service";
 import { validateUploadedResumeFile } from "@/lib/security/file-validation";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
-import {
-  ProposedProfileChangesSchema,
-  ResumeContentSchema,
-  type ResumeContent,
-} from "@/lib/types/domain";
+import { ResumeContentSchema, type ResumeContent } from "@/lib/types/domain";
 
-type ProposedProfileChanges = z.infer<typeof ProposedProfileChangesSchema>;
-
-const ResumeExtractCoreSchema = z.object({
-  extracted_text: z.string().optional().default(""),
-  resume_content: ResumeContentSchema,
-});
-
-function buildProfileProposalFromResumeContent(
-  rc: ResumeContent
-): ProposedProfileChanges {
-  const profileUpdates: NonNullable<ProposedProfileChanges["profile"]> = {};
-  if (rc.full_name.trim()) profileUpdates.full_name = rc.full_name.trim().slice(0, 120);
-  if (rc.headline.trim()) profileUpdates.headline = rc.headline.trim().slice(0, 200);
-  if (rc.summary.trim()) profileUpdates.summary = rc.summary.trim().slice(0, 1500);
-  if (rc.certifications.length > 0) {
-    profileUpdates.qualifications = rc.certifications.slice(0, 20);
+function formatResumeContentAsText(rc: ResumeContent): string {
+  const parts: string[] = [];
+  if (rc.full_name) parts.push(rc.full_name);
+  const contact = [rc.email, rc.phone, rc.location].filter(Boolean).join(" | ");
+  if (contact) parts.push(contact);
+  if (rc.headline) parts.push(rc.headline);
+  if (rc.summary) parts.push(`Summary: ${rc.summary}`);
+  if (rc.skills.length > 0) parts.push(`Skills: ${rc.skills.join(", ")}`);
+  if (rc.education.length > 0) {
+    parts.push(
+      "Education:\n" +
+        rc.education
+          .map(
+            (e) =>
+              `- ${e.degree}${e.field_of_study ? ` (${e.field_of_study})` : ""} - ${e.institution}${
+                e.year ? ` (${e.year})` : ""
+              }${e.grade ? ` [${e.grade}]` : ""}`
+          )
+          .join("\n")
+    );
   }
+  if (rc.experiences.length > 0) {
+    parts.push(
+      "Experience:\n" +
+        rc.experiences
+          .map(
+            (exp) =>
+              `- ${exp.title} at ${exp.organization}${exp.duration ? ` (${exp.duration})` : ""}: ${exp.bullets.join("; ")}`
+          )
+          .join("\n")
+    );
+  }
+  if (rc.projects.length > 0) {
+    parts.push(
+      "Projects:\n" +
+        rc.projects
+          .map(
+            (p) =>
+              `- ${p.title}${p.tech_stack.length > 0 ? ` [${p.tech_stack.join(", ")}]` : ""}: ${p.bullets.join("; ")}`
+          )
+          .join("\n")
+    );
+  }
+  if (rc.certifications.length > 0) {
+    parts.push(`Certifications: ${rc.certifications.join(", ")}`);
+  }
+  if (rc.languages.length > 0) {
+    parts.push(`Languages: ${rc.languages.join(", ")}`);
+  }
+  return parts.join("\n\n").slice(0, MAX_TEXT_INPUT_CHARS);
+}
 
-  return {
-    ...(Object.keys(profileUpdates).length > 0 ? { profile: profileUpdates } : {}),
-    ...(rc.education.length > 0
-      ? {
-          add_education: rc.education.slice(0, 5).map((e) => ({
-            degree: e.degree || "Education",
-            field_of_study: e.field_of_study || "",
-            institution: e.institution || "",
-            location: "",
-            start_year: "",
-            end_year: e.year || "",
-            is_current: /present|current/i.test(e.year || ""),
-            grade_or_cgpa: e.grade || "",
-          })),
-        }
-      : {}),
-    ...(rc.skills.length > 0
-      ? {
-          add_skills: rc.skills.slice(0, 20).map((s) => ({
-            name: s,
-            category: "technical" as const,
-            proficiency: "intermediate" as const,
-            source: "resume" as const,
-          })),
-        }
-      : {}),
-    ...(rc.experiences.length > 0
-      ? {
-          add_experiences: rc.experiences.slice(0, 5).map((exp) => ({
-            kind: (["internship", "work", "apprenticeship", "volunteer"].includes(exp.kind)
-              ? exp.kind
-              : "internship") as "internship" | "work" | "apprenticeship" | "volunteer",
-            title: exp.title,
-            organization: exp.organization,
-            location: "",
-            start_date: exp.duration || "",
-            end_date: "",
-            is_current: /present|current/i.test(exp.duration || ""),
-            description: exp.bullets.join(" ").slice(0, 1500),
-            highlights: exp.bullets.slice(0, 10),
-          })),
-        }
-      : {}),
-    ...(rc.projects.length > 0
-      ? {
-          add_projects: rc.projects.slice(0, 5).map((p) => ({
-            title: p.title,
-            role: "",
-            tech_stack: p.tech_stack.slice(0, 15),
-            summary: (p.bullets[0] ?? "").slice(0, 1500),
-            highlights: p.bullets.slice(0, 10),
-            project_url: "",
-            start_date: "",
-            end_date: "",
-          })),
-        }
-      : {}),
-  };
+function buildProfileProposalFromResumeContent(rc: ResumeContent) {
+  return sanitizeProposedProfileChanges({
+    profile: {
+      ...(rc.full_name.trim() ? { full_name: rc.full_name.trim() } : {}),
+      ...(rc.headline.trim() ? { headline: rc.headline.trim() } : {}),
+      ...(rc.summary.trim() ? { summary: rc.summary.trim() } : {}),
+      ...(rc.certifications.length > 0 ? { qualifications: rc.certifications } : {}),
+    },
+    add_education: rc.education.map((e) => ({
+      degree: e.degree || "Education",
+      field_of_study: e.field_of_study || "",
+      institution: e.institution || "",
+      location: "",
+      start_year: "",
+      end_year: e.year || "",
+      is_current: /present|current/i.test(e.year || ""),
+      grade_or_cgpa: e.grade || "",
+    })),
+    add_skills: rc.skills.map((s) => ({
+      name: s,
+      category: "technical",
+      proficiency: "intermediate",
+      source: "resume",
+    })),
+    add_experiences: rc.experiences.map((exp) => ({
+      kind: exp.kind,
+      title: exp.title,
+      organization: exp.organization,
+      location: "",
+      start_date: exp.duration || "",
+      end_date: "",
+      is_current: /present|current/i.test(exp.duration || ""),
+      description: exp.bullets.join(" "),
+      highlights: exp.bullets,
+    })),
+    add_projects: rc.projects.map((p) => ({
+      title: p.title,
+      role: "",
+      tech_stack: p.tech_stack,
+      summary: p.bullets[0] ?? "",
+      highlights: p.bullets,
+      project_url: "",
+      start_date: "",
+      end_date: "",
+    })),
+  });
 }
 
 export async function POST(request: Request) {
@@ -206,10 +224,10 @@ export async function POST(request: Request) {
         systemInstruction,
         prompt,
         attachments: attachments.length > 0 ? attachments : undefined,
-        schema: ResumeExtractCoreSchema,
-        schemaName: "ResumeExtractCore",
+        schema: ResumeContentSchema,
+        schemaName: "ResumeContent",
         temperature: 0.1,
-        maxOutputTokens: 1600,
+        maxOutputTokens: 4096,
         timeoutMs: 35_000,
       });
     } catch (parseErr) {
@@ -217,9 +235,7 @@ export async function POST(request: Request) {
       throw parseErr;
     }
 
-    const derivedProposal = buildProfileProposalFromResumeContent(
-      parsedAi.data.resume_content
-    );
+    const derivedProposal = buildProfileProposalFromResumeContent(parsedAi.data);
 
     await logAiUsage(supabase, user.id, "resume", parsedAi.usage);
 
@@ -240,9 +256,9 @@ export async function POST(request: Request) {
         title: resumeTitle,
         role_target: roleTarget,
         is_master: isMaster,
-        content: parsedAi.data.resume_content,
+        content: parsedAi.data,
         raw_extracted_text: (
-          extractedPlainText || parsedAi.data.extracted_text
+          extractedPlainText || formatResumeContentAsText(parsedAi.data)
         ).slice(0, MAX_TEXT_INPUT_CHARS),
         source_file_path: storagePath,
         source_file_name: safeName,

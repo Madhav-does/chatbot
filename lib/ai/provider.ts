@@ -46,6 +46,7 @@ export type ToolDefinition<TArgs = unknown, TResult = unknown> = {
   name: string;
   description: string;
   parametersSchema: z.ZodType<TArgs>;
+  modelParametersSchema?: z.ZodType;
   execute: (args: TArgs) => Promise<TResult>;
 };
 
@@ -813,7 +814,7 @@ export async function withTools(
   const toolMap = new Map(options.tools.map((t) => [t.name, t]));
   const toolDeclarations = options.tools.map((t) => {
     const params = sanitizeJsonSchemaForGemini(
-      z.toJSONSchema(t.parametersSchema)
+      z.toJSONSchema(t.modelParametersSchema ?? t.parametersSchema)
     ) as Record<string, unknown>;
     return {
       type: "function" as const,
@@ -885,19 +886,19 @@ export async function withTools(
           if (options.signal?.aborted) break;
           assertModelsNotSafetyBlocked(chunk);
 
-          if (chunk.text) {
-            stepText += chunk.text;
-            options.onTextDelta?.(chunk.text);
+          const candParts = chunk.candidates?.[0]?.content?.parts;
+          if (candParts && candParts.length > 0) {
+            for (const part of candParts) {
+              modelParts.push(part as Record<string, unknown>);
+              if (typeof part.text === "string" && part.text.length > 0) {
+                stepText += part.text;
+                options.onTextDelta?.(part.text);
+              }
+            }
           }
           if (chunk.functionCalls && chunk.functionCalls.length > 0) {
             for (const fc of chunk.functionCalls) {
               stepFunctionCalls.push(fc);
-            }
-          }
-          const candParts = chunk.candidates?.[0]?.content?.parts;
-          if (candParts && candParts.length > 0) {
-            for (const p of candParts) {
-              modelParts.push(p as Record<string, unknown>);
             }
           }
           if (chunk.usageMetadata) {

@@ -16,6 +16,7 @@ import {
 import {
   formatProfileForPrompt,
   getFullCandidateProfile,
+  sanitizeProposedProfileChanges,
 } from "@/lib/profile/service";
 import { jobSource, scoreJobAgainstProfile } from "@/lib/jobs/source";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
@@ -28,6 +29,17 @@ import {
 import type { LanguageCode, OrchestratorModule } from "@/lib/constants";
 
 const ProposeProfileUpdateArgsSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .default("Update candidate profile")
+    .describe("Short plain-English summary of why this profile update is proposed."),
+  changes: z.unknown(),
+});
+
+const ProposeProfileUpdateModelSchema = z.object({
   reason: z
     .string()
     .trim()
@@ -335,15 +347,17 @@ export async function runOrchestratorTurn(params: {
       description:
         "Stage proposed additions or updates to the candidate's profile for explicit user approval. NEVER call this with invented facts.",
       parametersSchema: ProposeProfileUpdateArgsSchema,
+      modelParametersSchema: ProposeProfileUpdateModelSchema,
       execute: async (args) => {
+        const cleanChanges = sanitizeProposedProfileChanges(args.changes);
         const { data: inserted, error } = await supabase
           .from("profile_change_proposals")
           .insert({
             user_id: userId,
             conversation_id: conversationId,
             status: "pending",
-            reason: args.reason,
-            proposed_changes: args.changes,
+            reason: args.reason.slice(0, 200),
+            proposed_changes: cleanChanges,
           })
           .select("*")
           .single();

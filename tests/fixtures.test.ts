@@ -103,6 +103,7 @@ describe("Conversation Regression Fixtures", () => {
         projects: [],
       }),
       formatProfileForPrompt: () => "Full Name: Arun K\nWork Experience: none recorded yet",
+      sanitizeProposedProfileChanges: (x: unknown) => x,
     }));
 
     const chain = {

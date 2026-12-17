@@ -73,6 +73,8 @@ export async function POST(
       schema: ResumeAtsFeedbackSchema,
       schemaName: "ResumeAtsFeedback",
       temperature: 0.25,
+      maxOutputTokens: 2048,
+      timeoutMs: 30_000,
     });
 
     await logAiUsage(supabase, user.id, "resume", aiRes.usage);

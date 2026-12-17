@@ -9,9 +9,11 @@ import {
 } from "@/lib/ai/prompts";
 import { validateResumeFilePrecheck } from "@/lib/constants";
 import { calculateProfileCompletion } from "@/lib/profile/completion";
+import { sanitizeProposedProfileChanges } from "@/lib/profile/service";
 import { generateResumePdf } from "@/lib/resumes/export";
 import {
   FullCandidateProfile,
+  ProposedProfileChangesSchema,
   ResumeParsedOutputSchema,
 } from "@/lib/types/domain";
 
@@ -153,5 +155,51 @@ describe("Beta Readiness Upgrades", () => {
       languages: ["Tamil", "English"],
     });
     expect(pdfBytes.length).toBeGreaterThan(200);
+  });
+
+  it("sanitizes long dates, capital experience kinds, oversized bullets, and comma skill lists before proposal validation", () => {
+    const clean = sanitizeProposedProfileChanges({
+      profile: {
+        full_name: "Arjun Subramanian",
+        phone: "+91 9876543210 / +91 9876543211 (Home)",
+      },
+      add_education: [
+        {
+          degree: "B.E. CSE",
+          institution: "Anna University",
+          start_year: "",
+          end_year: "Aug 2022 - May 2026",
+          is_current: false,
+          grade_or_cgpa: "CGPA: 8.85/10 (First Class with Distinction)",
+        },
+        {
+          degree: "",
+          institution: "",
+          end_year: "2020",
+        },
+      ],
+      add_skills: [
+        {
+          name: "JavaScript, TypeScript, Python, Go, React, Next.js, Node.js, PostgreSQL, Docker, Git, SQL",
+        },
+      ],
+      add_experiences: [
+        {
+          kind: "Internship",
+          title: "SWE Intern",
+          organization: "Zoho Corp",
+          start_date: "May 2025 - July 2025 (3 months)",
+          highlights: ["", "A".repeat(360)],
+        },
+      ],
+    });
+
+    expect(ProposedProfileChangesSchema.safeParse(clean).success).toBe(true);
+    expect(clean.add_education).toHaveLength(1);
+    expect(clean.add_education?.[0]?.start_year).toBe("2022");
+    expect(clean.add_education?.[0]?.end_year).toBe("2026");
+    expect(clean.add_experiences?.[0]?.kind).toBe("internship");
+    expect(clean.add_experiences?.[0]?.highlights[0]).toHaveLength(300);
+    expect(clean.add_skills && clean.add_skills.length).toBeGreaterThan(3);
   });
 });

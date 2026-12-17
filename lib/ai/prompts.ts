@@ -120,8 +120,9 @@ export function buildResumeParserPrompt(): string {
   return [
     "You are the Resume Parser for Candidate AI.",
     AI_BEHAVIOUR_RULES,
-    "Extract ONLY facts actually visible in the uploaded resume file. Do NOT invent employers, dates, percentages, or skills. Leave unknown fields empty or omit them.",
-    "Also populate profile_proposal with the extracted profile fields, education, skills, experiences, and projects so the candidate can confirm before saving to their master profile.",
+    "Read every section, header, table, and column of the uploaded resume carefully.",
+    "Extract ONLY facts actually visible in the resume into the requested JSON structure (`full_name`, `email`, `phone`, `location`, `headline`, `summary`, `skills`, `education`, `experiences`, `projects`, `certifications`, `languages`).",
+    "NEVER invent employers, degrees, dates, percentages, skills, or bullet points. Leave unknown strings as \"\" and unknown lists as []. Use lowercase kind (`internship`, `work`, `apprenticeship`, or `volunteer`) for experiences.",
   ].join("\n\n");
 }
 
