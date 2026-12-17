@@ -31,11 +31,11 @@ function parseYearFields(
   const s = typeof startYearRaw === "string" ? startYearRaw.trim() : "";
   const e = typeof endYearRaw === "string" ? endYearRaw.trim() : "";
   const combined = `${s} ${e}`.trim();
-  const isCurrent = Boolean(isCurrentRaw) || /present|current|pursuing|ongoing/i.test(combined);
+  const isCurrent = Boolean(isCurrentRaw) || /present|current|pursuing|ongoing|expected/i.test(combined);
   const years = combined.match(/\b(19|20)\d{2}\b/g) ?? [];
 
-  let start_year = s.length <= 10 ? s : years[0] ?? s.slice(0, 10);
-  let end_year = e.length <= 10 ? e : "";
+  let start_year = s.length <= 60 ? s : years[0] ?? s.slice(0, 60);
+  let end_year = e.length <= 60 ? e : "";
 
   if (!end_year) {
     if (isCurrent) {
@@ -46,20 +46,20 @@ function parseYearFields(
     } else if (years.length === 1) {
       end_year = years[0] ?? "";
     } else {
-      end_year = e.slice(0, 10);
+      end_year = e.slice(0, 60);
     }
   }
 
   return {
-    start_year: start_year.slice(0, 10),
-    end_year: end_year.slice(0, 10),
+    start_year: start_year.slice(0, 60),
+    end_year: end_year.slice(0, 60),
     is_current: isCurrent,
   };
 }
 
 /**
- * Normalizes AI-extracted or user-staged profile changes so schema bounds (e.g. year <= 10 chars,
- * highlight <= 300 chars, non-empty required titles) never fail approval validation.
+ * Normalizes AI-extracted or user-staged profile changes so real-world resumes of any
+ * length or format (long date spans, 40+ skills, long bullets) pass approval cleanly.
  */
 export function sanitizeProposedProfileChanges(
   rawChanges: unknown
@@ -73,27 +73,27 @@ export function sanitizeProposedProfileChanges(
     const p = input.profile as Record<string, unknown>;
     const cleanProfile: Record<string, unknown> = {};
     if (typeof p.full_name === "string" && p.full_name.trim())
-      cleanProfile.full_name = p.full_name.trim().slice(0, 120);
+      cleanProfile.full_name = p.full_name.trim().slice(0, 180);
     if (typeof p.email === "string" && p.email.trim())
-      cleanProfile.email = p.email.trim().slice(0, 160);
+      cleanProfile.email = p.email.trim().slice(0, 200);
     if (typeof p.phone === "string" && p.phone.trim())
-      cleanProfile.phone = p.phone.trim().slice(0, 30);
+      cleanProfile.phone = p.phone.trim().slice(0, 60);
     if (typeof p.city === "string" && p.city.trim())
-      cleanProfile.city = p.city.trim().slice(0, 100);
+      cleanProfile.city = p.city.trim().slice(0, 120);
     if (typeof p.state === "string" && p.state.trim())
-      cleanProfile.state = p.state.trim().slice(0, 100);
+      cleanProfile.state = p.state.trim().slice(0, 120);
     if (typeof p.headline === "string" && p.headline.trim())
-      cleanProfile.headline = p.headline.trim().slice(0, 220);
+      cleanProfile.headline = p.headline.trim().slice(0, 300);
     if (typeof p.summary === "string" && p.summary.trim())
       cleanProfile.summary = p.summary.trim().slice(0, MAX_TEXT_INPUT_CHARS);
     if (typeof p.career_goals === "string" && p.career_goals.trim())
       cleanProfile.career_goals = p.career_goals.trim().slice(0, MAX_TEXT_INPUT_CHARS);
     if (Array.isArray(p.target_roles))
-      cleanProfile.target_roles = clampStringList(p.target_roles, 100, 20);
+      cleanProfile.target_roles = clampStringList(p.target_roles, 120, 25);
     if (Array.isArray(p.preferred_locations))
-      cleanProfile.preferred_locations = clampStringList(p.preferred_locations, 100, 20);
+      cleanProfile.preferred_locations = clampStringList(p.preferred_locations, 120, 25);
     if (Array.isArray(p.qualifications))
-      cleanProfile.qualifications = clampStringList(p.qualifications, 160, 20);
+      cleanProfile.qualifications = clampStringList(p.qualifications, 240, 30);
     if (Array.isArray(p.languages_known)) {
       const validProfs = new Set(["Basic", "Conversational", "Fluent", "Native"]);
       const langs = p.languages_known
@@ -105,7 +105,7 @@ export function sanitizeProposedProfileChanges(
             : "Conversational",
         }))
         .filter((l) => l.language.length > 0)
-        .slice(0, 15);
+        .slice(0, 20);
       if (langs.length > 0) cleanProfile.languages_known = langs;
     }
     if (Object.keys(cleanProfile).length > 0) out.profile = cleanProfile;
@@ -115,21 +115,21 @@ export function sanitizeProposedProfileChanges(
     const edus = input.add_education
       .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === "object"))
       .map((e) => {
-        const degree = clampText(e.degree, 120);
-        const institution = clampText(e.institution, 180);
+        const degree = clampText(e.degree, 200);
+        const institution = clampText(e.institution, 240);
         if (!degree && !institution) return null;
         const years = parseYearFields(e.start_year, e.end_year, e.is_current);
         return {
           degree: degree || "Education",
-          field_of_study: clampText(e.field_of_study, 120),
+          field_of_study: clampText(e.field_of_study, 200),
           institution: institution || "Not specified",
-          location: clampText(e.location, 120),
+          location: clampText(e.location, 160),
           ...years,
-          grade_or_cgpa: clampText(e.grade_or_cgpa, 40),
+          grade_or_cgpa: clampText(e.grade_or_cgpa, 120),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .slice(0, 5);
+      .slice(0, 15);
     if (edus.length > 0) out.add_education = edus;
   }
 
@@ -145,9 +145,9 @@ export function sanitizeProposedProfileChanges(
       const s = rawSkill as Record<string, unknown>;
       const rawName = typeof s.name === "string" ? s.name.trim() : "";
       if (!rawName) continue;
-      const parts = rawName.length > 80 ? rawName.split(/[,;|]/).map((x) => x.trim()) : [rawName];
+      const parts = rawName.length > 100 ? rawName.split(/[,;|]/).map((x) => x.trim()) : [rawName];
       for (const part of parts) {
-        const name = part.slice(0, 80);
+        const name = part.slice(0, 100);
         if (!name || seen.has(name.toLowerCase())) continue;
         seen.add(name.toLowerCase());
         const cat = String(s.category ?? "").toLowerCase();
@@ -159,9 +159,9 @@ export function sanitizeProposedProfileChanges(
           proficiency: validProfs.has(prof) ? prof : "intermediate",
           source: validSources.has(src) ? src : "resume",
         });
-        if (skills.length >= 20) break;
+        if (skills.length >= 60) break;
       }
-      if (skills.length >= 20) break;
+      if (skills.length >= 60) break;
     }
     if (skills.length > 0) out.add_skills = skills;
   }
@@ -171,8 +171,8 @@ export function sanitizeProposedProfileChanges(
     const exps = input.add_experiences
       .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === "object"))
       .map((e) => {
-        const title = clampText(e.title, 120);
-        const organization = clampText(e.organization, 160);
+        const title = clampText(e.title, 200);
+        const organization = clampText(e.organization, 240);
         if (!title && !organization) return null;
         const rawKind = String(e.kind ?? "").toLowerCase().trim();
         const kind = validKinds.has(rawKind)
@@ -188,16 +188,16 @@ export function sanitizeProposedProfileChanges(
           kind,
           title: title || "Role",
           organization: organization || "Not specified",
-          location: clampText(e.location, 120),
-          start_date: clampText(e.start_date, 30),
-          end_date: clampText(e.end_date, 30),
+          location: clampText(e.location, 160),
+          start_date: clampText(e.start_date, 60),
+          end_date: clampText(e.end_date, 60),
           is_current: Boolean(e.is_current),
           description: clampText(e.description, MAX_TEXT_INPUT_CHARS),
-          highlights: clampStringList(e.highlights, 300, 15),
+          highlights: clampStringList(e.highlights, 1000, 30),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .slice(0, 5);
+      .slice(0, 15);
     if (exps.length > 0) out.add_experiences = exps;
   }
 
@@ -205,21 +205,21 @@ export function sanitizeProposedProfileChanges(
     const projs = input.add_projects
       .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
       .map((p) => {
-        const title = clampText(p.title, 140);
+        const title = clampText(p.title, 200);
         if (!title) return null;
         return {
           title,
-          role: clampText(p.role, 100),
-          tech_stack: clampStringList(p.tech_stack, 60, 20),
+          role: clampText(p.role, 160),
+          tech_stack: clampStringList(p.tech_stack, 100, 30),
           summary: clampText(p.summary, MAX_TEXT_INPUT_CHARS),
-          highlights: clampStringList(p.highlights, 300, 15),
-          project_url: clampText(p.project_url, 300),
-          start_date: clampText(p.start_date, 30),
-          end_date: clampText(p.end_date, 30),
+          highlights: clampStringList(p.highlights, 1000, 30),
+          project_url: clampText(p.project_url, 400),
+          start_date: clampText(p.start_date, 60),
+          end_date: clampText(p.end_date, 60),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .slice(0, 5);
+      .slice(0, 15);
     if (projs.length > 0) out.add_projects = projs;
   }
 

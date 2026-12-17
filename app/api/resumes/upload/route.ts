@@ -227,8 +227,8 @@ export async function POST(request: Request) {
         schema: ResumeContentSchema,
         schemaName: "ResumeContent",
         temperature: 0.1,
-        maxOutputTokens: 4096,
-        timeoutMs: 35_000,
+        maxOutputTokens: 8192,
+        timeoutMs: 45_000,
       });
     } catch (parseErr) {
       await supabase.storage.from(STORAGE_BUCKET).remove([storagePath]);

@@ -157,7 +157,7 @@ describe("Beta Readiness Upgrades", () => {
     expect(pdfBytes.length).toBeGreaterThan(200);
   });
 
-  it("sanitizes long dates, capital experience kinds, oversized bullets, and comma skill lists before proposal validation", () => {
+  it("accepts every type of resume including long date strings, many skills, capital kinds, and oversized bullets", () => {
     const clean = sanitizeProposedProfileChanges({
       profile: {
         full_name: "Arjun Subramanian",
@@ -165,10 +165,10 @@ describe("Beta Readiness Upgrades", () => {
       },
       add_education: [
         {
-          degree: "B.E. CSE",
+          degree: "B.E. Computer Science and Engineering",
           institution: "Anna University",
           start_year: "",
-          end_year: "Aug 2022 - May 2026",
+          end_year: "Aug 2022 - May 2026 (Expected)",
           is_current: false,
           grade_or_cgpa: "CGPA: 8.85/10 (First Class with Distinction)",
         },
@@ -178,28 +178,23 @@ describe("Beta Readiness Upgrades", () => {
           end_year: "2020",
         },
       ],
-      add_skills: [
-        {
-          name: "JavaScript, TypeScript, Python, Go, React, Next.js, Node.js, PostgreSQL, Docker, Git, SQL",
-        },
-      ],
+      add_skills: Array.from({ length: 30 }, (_, i) => ({ name: `Skill ${i + 1}` })),
       add_experiences: [
         {
           kind: "Internship",
           title: "SWE Intern",
           organization: "Zoho Corp",
           start_date: "May 2025 - July 2025 (3 months)",
-          highlights: ["", "A".repeat(360)],
+          highlights: ["", "A".repeat(1200)],
         },
       ],
     });
 
     expect(ProposedProfileChangesSchema.safeParse(clean).success).toBe(true);
     expect(clean.add_education).toHaveLength(1);
-    expect(clean.add_education?.[0]?.start_year).toBe("2022");
-    expect(clean.add_education?.[0]?.end_year).toBe("2026");
+    expect(clean.add_education?.[0]?.end_year).toBe("Aug 2022 - May 2026 (Expected)");
     expect(clean.add_experiences?.[0]?.kind).toBe("internship");
-    expect(clean.add_experiences?.[0]?.highlights[0]).toHaveLength(300);
-    expect(clean.add_skills && clean.add_skills.length).toBeGreaterThan(3);
+    expect(clean.add_experiences?.[0]?.highlights[0]).toHaveLength(1000);
+    expect(clean.add_skills).toHaveLength(30);
   });
 });

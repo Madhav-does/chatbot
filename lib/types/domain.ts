@@ -23,33 +23,33 @@ export const LanguageKnownSchema = z.object({
 });
 
 export const ProfileCoreUpdateSchema = z.object({
-  full_name: z.string().trim().max(120).optional(),
-  email: z.string().trim().max(160).optional(),
-  phone: z.string().trim().max(30).optional(),
-  city: z.string().trim().max(100).optional(),
-  state: z.string().trim().max(100).optional(),
-  headline: z.string().trim().max(220).optional(),
+  full_name: z.string().trim().max(180).optional(),
+  email: z.string().trim().max(200).optional(),
+  phone: z.string().trim().max(60).optional(),
+  city: z.string().trim().max(120).optional(),
+  state: z.string().trim().max(120).optional(),
+  headline: z.string().trim().max(300).optional(),
   summary: z.string().trim().max(MAX_TEXT_INPUT_CHARS).optional(),
   career_goals: z.string().trim().max(MAX_TEXT_INPUT_CHARS).optional(),
-  target_roles: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
-  preferred_locations: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
-  languages_known: z.array(LanguageKnownSchema).max(15).optional(),
-  qualifications: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  target_roles: z.array(z.string().trim().min(1).max(120)).max(25).optional(),
+  preferred_locations: z.array(z.string().trim().min(1).max(120)).max(25).optional(),
+  languages_known: z.array(LanguageKnownSchema).max(20).optional(),
+  qualifications: z.array(z.string().trim().min(1).max(240)).max(30).optional(),
 });
 
 export const EducationInputSchema = z.object({
-  degree: z.string().trim().min(1, "Degree is required").max(120),
-  field_of_study: z.string().trim().max(120).default(""),
-  institution: z.string().trim().min(1, "Institution is required").max(180),
-  location: z.string().trim().max(120).default(""),
-  start_year: z.string().trim().max(10).default(""),
-  end_year: z.string().trim().max(10).default(""),
+  degree: z.string().trim().min(1, "Degree is required").max(200),
+  field_of_study: z.string().trim().max(200).default(""),
+  institution: z.string().trim().min(1, "Institution is required").max(240),
+  location: z.string().trim().max(160).default(""),
+  start_year: z.string().trim().max(60).default(""),
+  end_year: z.string().trim().max(60).default(""),
   is_current: z.boolean().default(false),
-  grade_or_cgpa: z.string().trim().max(40).default(""),
+  grade_or_cgpa: z.string().trim().max(120).default(""),
 });
 
 export const SkillInputSchema = z.object({
-  name: z.string().trim().min(1, "Skill name is required").max(80),
+  name: z.string().trim().min(1, "Skill name is required").max(100),
   category: z.enum(["technical", "tool", "soft", "domain", "language"]).default("technical"),
   proficiency: z.enum(["beginner", "intermediate", "advanced"]).default("beginner"),
   source: z.enum(["user", "resume", "assessment"]).default("user"),
@@ -57,33 +57,33 @@ export const SkillInputSchema = z.object({
 
 export const ExperienceInputSchema = z.object({
   kind: z.enum(["internship", "work", "apprenticeship", "volunteer"]).default("internship"),
-  title: z.string().trim().min(1, "Role title is required").max(120),
-  organization: z.string().trim().min(1, "Organization is required").max(160),
-  location: z.string().trim().max(120).default(""),
-  start_date: z.string().trim().max(30).default(""),
-  end_date: z.string().trim().max(30).default(""),
+  title: z.string().trim().min(1, "Role title is required").max(200),
+  organization: z.string().trim().min(1, "Organization is required").max(240),
+  location: z.string().trim().max(160).default(""),
+  start_date: z.string().trim().max(60).default(""),
+  end_date: z.string().trim().max(60).default(""),
   is_current: z.boolean().default(false),
   description: z.string().trim().max(MAX_TEXT_INPUT_CHARS).default(""),
-  highlights: z.array(z.string().trim().min(1).max(300)).max(15).default([]),
+  highlights: z.array(z.string().trim().min(1).max(1000)).max(30).default([]),
 });
 
 export const ProjectInputSchema = z.object({
-  title: z.string().trim().min(1, "Project title is required").max(140),
-  role: z.string().trim().max(100).default(""),
-  tech_stack: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
+  title: z.string().trim().min(1, "Project title is required").max(200),
+  role: z.string().trim().max(160).default(""),
+  tech_stack: z.array(z.string().trim().min(1).max(100)).max(30).default([]),
   summary: z.string().trim().max(MAX_TEXT_INPUT_CHARS).default(""),
-  highlights: z.array(z.string().trim().min(1).max(300)).max(15).default([]),
-  project_url: z.string().trim().max(300).default(""),
-  start_date: z.string().trim().max(30).default(""),
-  end_date: z.string().trim().max(30).default(""),
+  highlights: z.array(z.string().trim().min(1).max(1000)).max(30).default([]),
+  project_url: z.string().trim().max(400).default(""),
+  start_date: z.string().trim().max(60).default(""),
+  end_date: z.string().trim().max(60).default(""),
 });
 
 export const ProposedProfileChangesSchema = z.object({
   profile: ProfileCoreUpdateSchema.optional(),
-  add_education: z.array(EducationInputSchema).max(5).optional(),
-  add_skills: z.array(SkillInputSchema).max(20).optional(),
-  add_experiences: z.array(ExperienceInputSchema).max(5).optional(),
-  add_projects: z.array(ProjectInputSchema).max(5).optional(),
+  add_education: z.array(EducationInputSchema).max(15).optional(),
+  add_skills: z.array(SkillInputSchema).max(60).optional(),
+  add_experiences: z.array(ExperienceInputSchema).max(15).optional(),
+  add_projects: z.array(ProjectInputSchema).max(15).optional(),
 });
 
 export const ChatRequestSchema = z.object({
