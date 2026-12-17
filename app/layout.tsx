@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Candidate AI — Personal Career Manager",
+  title: "Candidate AI — Personal Career Companion",
   description:
-    "Personal AI career assistant for job seekers in India (freshers first, Tamil Nadu focus).",
+    "Approachable AI career companion for students, graduates, job seekers, and professionals.",
 };
 
 export const viewport: Viewport = {
