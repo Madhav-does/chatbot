@@ -74,6 +74,8 @@ describe("Beta Readiness Upgrades", () => {
     expect(routerPrompt).not.toContain("Tamil Nadu");
     expect(roadmapPrompt).not.toContain("Tamil Nadu");
     expect(AI_BEHAVIOUR_RULES).toContain("don't have that information");
+    expect(AI_BEHAVIOUR_RULES).toContain("Precision & Evidence-First Responses");
+    expect(generalPrompt).toContain("RESPONSE STYLE EXAMPLES");
   });
 
   it("validates resume files on the client precheck cleanly across valid and invalid formats", () => {

@@ -242,20 +242,52 @@ export async function runOrchestratorTurn(params: {
           .map((r) => {
             const c = (r.content ?? {}) as {
               full_name?: string;
+              headline?: string;
               skills?: string[];
               summary?: string;
+              education?: Array<{ degree?: string; field_of_study?: string; institution?: string; year?: string; grade?: string }>;
+              experiences?: Array<{ title?: string; organization?: string; duration?: string; bullets?: string[] }>;
+              projects?: Array<{ title?: string; tech_stack?: string[]; bullets?: string[] }>;
+              certifications?: string[];
             };
-            const excerpt =
+            const structuredParts: string[] = [];
+            if (c.full_name) structuredParts.push(`Name: ${c.full_name}`);
+            if (c.headline) structuredParts.push(`Headline: ${c.headline}`);
+            if (c.skills?.length) structuredParts.push(`Skills: ${c.skills.join(", ")}`);
+            if (c.education?.length) {
+              structuredParts.push(
+                `Education: ${c.education
+                  .map((e) => `${e.degree ?? ""} ${e.field_of_study ?? ""} @ ${e.institution ?? ""} (${e.year ?? ""}, ${e.grade ?? ""})`.trim())
+                  .join("; ")}`
+              );
+            }
+            if (c.experiences?.length) {
+              structuredParts.push(
+                `Experience: ${c.experiences
+                  .map((e) => `${e.title ?? ""} at ${e.organization ?? ""} (${e.duration ?? ""}): ${(e.bullets ?? []).join(" / ")}`)
+                  .join(" | ")}`
+              );
+            }
+            if (c.projects?.length) {
+              structuredParts.push(
+                `Projects: ${c.projects
+                  .map((p) => `${p.title ?? ""} [${(p.tech_stack ?? []).join(", ")}]: ${(p.bullets ?? []).join(" / ")}`)
+                  .join(" | ")}`
+              );
+            }
+            if (c.certifications?.length) {
+              structuredParts.push(`Certifications: ${c.certifications.join(", ")}`);
+            }
+            const rawExcerpt =
               typeof r.raw_extracted_text === "string" && r.raw_extracted_text.trim()
-                ? r.raw_extracted_text.trim().slice(0, 1800)
+                ? r.raw_extracted_text.trim().slice(0, 3500)
                 : "";
+            const combined = [structuredParts.join("\n"), rawExcerpt ? `Raw Text:\n${rawExcerpt}` : ""]
+              .filter(Boolean)
+              .join("\n");
             return `- "${r.title}" (role: ${r.role_target}, master: ${Boolean(r.is_master)}, ats: ${
               r.ats_score ?? "not checked"
-            }, skills: ${(c.skills ?? []).slice(0, 12).join(", ") || "none"}${
-              excerpt
-                ? `, content: ${wrapUntrustedInput("saved_resume_excerpt", excerpt.replace(/\s+/g, " "))}`
-                : ""
-            })`;
+            })\n${combined ? wrapUntrustedInput("saved_resume_content", combined) : ""}`;
           })
           .join("\n")
       : "\nSaved Resumes: none uploaded or created yet";

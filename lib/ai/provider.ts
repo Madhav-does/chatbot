@@ -515,7 +515,7 @@ export async function generateText(
             contents: contents as never,
             config: {
               systemInstruction: options.systemInstruction,
-              temperature: options.temperature ?? 0.4,
+              temperature: options.temperature ?? 0.2,
               ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
               abortSignal: options.signal,
             },
@@ -541,7 +541,7 @@ export async function generateText(
           system_instruction: options.systemInstruction,
           input: buildConversationInput(options.history, options.prompt, options.attachments),
           generation_config: {
-            temperature: options.temperature ?? 0.4,
+            temperature: options.temperature ?? 0.2,
             ...(options.maxOutputTokens
               ? { max_output_tokens: options.maxOutputTokens }
               : {}),
@@ -603,7 +603,7 @@ export async function generateJSON<T>(
                 systemInstruction: options.systemInstruction,
                 responseMimeType: "application/json",
                 responseJsonSchema: jsonSchema,
-                temperature: options.temperature ?? 0.2,
+                temperature: options.temperature ?? 0.1,
                 ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
                 abortSignal: options.signal,
               },
@@ -638,7 +638,7 @@ export async function generateJSON<T>(
                 schema: jsonSchema,
               },
               generation_config: {
-                temperature: options.temperature ?? 0.2,
+                temperature: options.temperature ?? 0.1,
                 ...(options.maxOutputTokens
                   ? { max_output_tokens: options.maxOutputTokens }
                   : {}),
@@ -725,7 +725,7 @@ export async function* streamText(
             contents: contents as never,
             config: {
               systemInstruction: options.systemInstruction,
-              temperature: options.temperature ?? 0.5,
+              temperature: options.temperature ?? 0.25,
               ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
               abortSignal: options.signal,
             },
@@ -768,7 +768,7 @@ export async function* streamText(
           system_instruction: options.systemInstruction,
           input: buildConversationInput(options.history, options.prompt),
           generation_config: {
-            temperature: options.temperature ?? 0.5,
+            temperature: options.temperature ?? 0.25,
             ...(options.maxOutputTokens
               ? { max_output_tokens: options.maxOutputTokens }
               : {}),
@@ -865,7 +865,7 @@ export async function withTools(
                 config: {
                   systemInstruction: options.systemInstruction,
                   tools: [{ functionDeclarations }],
-                  temperature: options.temperature ?? 0.4,
+                  temperature: options.temperature ?? 0.2,
                   ...(options.maxOutputTokens
                     ? { maxOutputTokens: options.maxOutputTokens }
                     : {}),
@@ -1004,7 +1004,7 @@ export async function withTools(
           input: buildConversationInput(options.history, options.prompt),
           tools: toolDeclarations,
           generation_config: {
-            temperature: options.temperature ?? 0.4,
+            temperature: options.temperature ?? 0.2,
             ...(options.maxOutputTokens
               ? { max_output_tokens: options.maxOutputTokens }
               : {}),
@@ -1103,7 +1103,7 @@ export async function withTools(
             tools: toolDeclarations,
             input: functionResults,
             generation_config: {
-              temperature: options.temperature ?? 0.4,
+              temperature: options.temperature ?? 0.2,
               ...(options.maxOutputTokens
                 ? { max_output_tokens: options.maxOutputTokens }
                 : {}),
