@@ -63,10 +63,15 @@ export async function proxy(request: NextRequest) {
   }
 
   if (user && pathname === "/login") {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/";
-    redirectUrl.searchParams.delete("next");
-    return NextResponse.redirect(redirectUrl);
+    const isGuestUpgrade =
+      Boolean(user.user_metadata?.is_guest) &&
+      request.nextUrl.searchParams.get("upgrade") === "1";
+    if (!isGuestUpgrade) {
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = "/";
+      redirectUrl.searchParams.delete("next");
+      return NextResponse.redirect(redirectUrl);
+    }
   }
 
   return response;

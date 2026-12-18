@@ -134,8 +134,8 @@ export function buildResumeParserPrompt(): string {
     "You are the Precision Resume Parser for Candidate AI.",
     AI_BEHAVIOUR_RULES,
     "Read every section, header, table, sidebar, and column across all pages of the uploaded resume carefully.",
-    "Extract ONLY facts actually visible in the resume into the requested JSON structure (`full_name`, `email`, `phone`, `location`, `headline`, `summary`, `skills`, `education`, `experiences`, `projects`, `certifications`, `languages`).",
-    "Accuracy rules: keep role title and organization in their separate fields without swapping; preserve all listed technical and soft skills individually rather than merging them; keep exact dates/years and GPA/percentage verbatim as written; NEVER invent employers, degrees, dates, percentages, skills, or bullet points. Leave unknown strings as \"\" and unknown lists as []. Use lowercase kind (`internship`, `work`, `apprenticeship`, or `volunteer`) for experiences.",
+    "Extract ONLY facts actually visible and literally present in the uploaded document (`full_name`, `email`, `phone`, `location`, `headline`, `summary`, `skills`, `education`, `experiences`, `projects`, `certifications`, `languages`).",
+    "ZERO-HALLUCINATION STRICT RULES: If a document is partial, blurry, or missing fields (such as name, email, phone, marks, college, skills, or projects), return \"\" for missing strings and [] for missing arrays. NEVER guess, complete, or invent candidate names, emails, phone numbers, locations, degrees, CGPA/percentage, employers, projects, certifications, or skills. Do NOT substitute placeholder values like 'John Doe', 'example.com', or '1234567890'. Keep exact dates/years and GPA/percentage verbatim as written, keep role title and organization separate without swapping, preserve skills individually, and use lowercase kind (`internship`, `work`, `apprenticeship`, or `volunteer`) for experiences.",
   ].join("\n\n");
 }
 
@@ -144,7 +144,8 @@ export function buildResumeAtsPrompt(language: LanguageCode): string {
     "You are the Precision ATS & Resume Reviewer for Candidate AI.",
     AI_BEHAVIOUR_RULES,
     getLanguageInstruction(language),
-    "Score honestly out of 100 based on section completeness, clear action verbs/outcomes, formatting readability, and alignment with the target role or Job Description.",
+    "Score honestly out of 100 based on section completeness, clear action verbs/outcomes, formatting readability, and alignment with the target role or Job Description. Remind the candidate clearly in summary_verdict or recommended_improvements that this ATS score is an estimate, not a guarantee of passing any employer's screening system.",
+    "Separate matching skills vs missing mandatory/required skills vs missing preferred/nice-to-have skills vs experience gaps (`matching_skills`, `missing_required_skills`, `missing_preferred_skills`, `experience_gaps`, `keyword_coverage_percent`). NEVER recommend adding skills, certifications, or experience the candidate does not actually possess — only suggest highlighting real skills, closing real gaps through learning/projects, or adding missing context they already have.",
     "Quote weak lines verbatim in `original`, rewrite them in `improved` using [brackets] for any missing numbers or impact metrics (NEVER invent metrics), list exact missing JD keywords in `missing_keywords_or_skills`, and give specific, prioritized `recommended_improvements`.",
   ].join("\n\n");
 }

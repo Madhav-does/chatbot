@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Download,
@@ -47,13 +47,35 @@ export function ResumesWorkspace({
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  // ATS + JD check state
-  const [jdText, setJdText] = useState("");
+  // ATS + JD check state (stored per resume ID so switching or re-running never locks the input)
+  const [jdByResumeId, setJdByResumeId] = useState<Record<string, string>>({});
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!confirmDeleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deleting) {
+        setConfirmDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmDeleteTarget, deleting]);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const jdText = selectedId ? jdByResumeId[selectedId] ?? "" : "";
+  function setJdText(value: string) {
+    if (!selectedId) return;
+    setJdByResumeId((prev) => ({ ...prev, [selectedId]: value }));
+  }
 
   const selected = resumes.find((r) => r.id === selectedId) ?? null;
 
@@ -207,7 +229,10 @@ export function ResumesWorkspace({
   }
 
   async function handleDelete(id: string) {
+    if (deleting) return;
+    setDeleting(true);
     setErrorMsg(null);
+    setStatusMsg(null);
     try {
       const res = await fetch(`/api/resumes/${id}`, { method: "DELETE" });
       if (!res.ok) {
@@ -217,8 +242,12 @@ export function ResumesWorkspace({
       const remaining = resumes.filter((r) => r.id !== id);
       setResumes(remaining);
       setSelectedId(remaining[0]?.id ?? null);
+      setConfirmDeleteTarget(null);
+      setStatusMsg("Resume deleted.");
     } catch {
       setErrorMsg("Network error while deleting resume.");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -424,7 +453,7 @@ export function ResumesWorkspace({
                   <button
                     type="button"
                     aria-label={`Delete ${r.title}`}
-                    onClick={() => void handleDelete(r.id)}
+                    onClick={() => setConfirmDeleteTarget({ id: r.id, title: r.title })}
                     className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -578,34 +607,159 @@ export function ResumesWorkspace({
                   aria-label="Job description for comparison"
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
                 />
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-[var(--text-muted)]">
                     {jdText.length.toLocaleString()} / {MAX_TEXT_INPUT_CHARS.toLocaleString()} chars
                   </span>
-                  <button
-                    type="button"
-                    disabled={analyzing}
-                    onClick={() => void handleAnalyzeAts()}
-                    className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                  >
-                    {analyzing ? "Checking..." : "Run ATS & JD Check"}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {jdText.trim().length > 0 && (
+                      <button
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() => setJdText("")}
+                        className="rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                      >
+                        Clear JD
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={analyzing}
+                      onClick={() => void handleAnalyzeAts()}
+                      className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      {analyzing
+                        ? "Checking..."
+                        : selected.ats_feedback
+                        ? "Re-run ATS & JD Check"
+                        : "Run ATS & JD Check"}
+                    </button>
+                  </div>
                 </div>
 
                 {selected.ats_feedback ? (
-                  <div className="space-y-3 pt-2 border-t border-[var(--border)] text-xs">
-                    <div className="flex items-center gap-2 font-semibold">
-                      <CheckCircle2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                      <span>ATS Score: {selected.ats_feedback.ats_score}/100</span>
+                  <div className="space-y-3 pt-3 border-t border-[var(--border)] text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <CheckCircle2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                        <span>ATS Score: {selected.ats_feedback.ats_score}/100</span>
+                        {typeof selected.ats_feedback.keyword_coverage_percent === "number" && (
+                          <span className="rounded-full bg-[var(--bg)] border border-[var(--border)] px-2 py-0.5 text-[11px] font-medium">
+                            Keyword match: {Math.round(selected.ats_feedback.keyword_coverage_percent)}%
+                          </span>
+                        )}
+                      </div>
+                      {selected.ats_feedback.analyzed_at && (
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          Checked{" "}
+                          {selected.ats_feedback.analyzed_resume_title || selected.title}
+                        </span>
+                      )}
                     </div>
+
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-[11px] text-[var(--text-muted)] space-y-1">
+                      <div>
+                        <strong>Analysed against:</strong>{" "}
+                        {selected.ats_feedback.analyzed_job_description_excerpt
+                          ? `"${selected.ats_feedback.analyzed_job_description_excerpt}${
+                              selected.ats_feedback.analyzed_job_description_excerpt.length >= 240
+                                ? "..."
+                                : ""
+                            }"`
+                          : `General ATS readiness for ${selected.role_target}`}
+                      </div>
+                      <div>
+                        ATS scores are estimates to help you spot gaps and wording issues — they do not guarantee passing any employer&apos;s screening software.
+                      </div>
+                    </div>
+
                     <p className="text-[var(--text-muted)]">
                       {selected.ats_feedback.summary_verdict}
                     </p>
 
+                    {selected.ats_feedback.matching_skills &&
+                    selected.ats_feedback.matching_skills.length > 0 ? (
+                      <div>
+                        <div className="font-semibold mb-1 text-emerald-700 dark:text-emerald-300">
+                          Matching skills
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selected.ats_feedback.matching_skills.map((skill, idx) => (
+                            <span
+                              key={idx}
+                              className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-800 dark:text-emerald-200"
+                            >
+                              {skill}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {selected.ats_feedback.missing_required_skills &&
+                    selected.ats_feedback.missing_required_skills.length > 0 ? (
+                      <div>
+                        <div className="font-semibold mb-1 text-amber-700 dark:text-amber-300">
+                          Missing required skills (check if you have these, or plan to learn them)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selected.ats_feedback.missing_required_skills.map((skill, idx) => (
+                            <span
+                              key={idx}
+                              className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-200"
+                            >
+                              {skill}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {selected.ats_feedback.missing_preferred_skills &&
+                    selected.ats_feedback.missing_preferred_skills.length > 0 ? (
+                      <div>
+                        <div className="font-semibold mb-1">Missing preferred / nice-to-have skills</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selected.ats_feedback.missing_preferred_skills.map((skill, idx) => (
+                            <span
+                              key={idx}
+                              className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                            >
+                              {skill}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {selected.ats_feedback.experience_gaps &&
+                    selected.ats_feedback.experience_gaps.length > 0 ? (
+                      <div>
+                        <div className="font-semibold mb-1">Experience gaps</div>
+                        <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-muted)]">
+                          {selected.ats_feedback.experience_gaps.map((gap, i) => (
+                            <li key={i}>{gap}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {selected.ats_feedback.formatting_issues &&
+                    selected.ats_feedback.formatting_issues.length > 0 ? (
+                      <div>
+                        <div className="font-semibold mb-1">Formatting &amp; readability notes</div>
+                        <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-muted)]">
+                          {selected.ats_feedback.formatting_issues.map((issue, i) => (
+                            <li key={i}>{issue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
                     {selected.ats_feedback.missing_keywords_or_skills.length > 0 ? (
                       <div>
-                        <span className="font-semibold">Missing skills / keywords: </span>
-                        <span>
+                        <span className="font-semibold">Other missing keywords: </span>
+                        <span className="text-[var(--text-muted)]">
                           {selected.ats_feedback.missing_keywords_or_skills.join(", ")}
                         </span>
                       </div>
@@ -646,6 +800,48 @@ export function ResumesWorkspace({
               </div>
             </div>
           ) : null}
+        </div>
+      )}
+
+      {confirmDeleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-resume-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => {
+            if (!deleting) setConfirmDeleteTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="delete-resume-title" className="text-base font-semibold">
+              Delete this resume?
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Are you sure you want to delete &ldquo;{confirmDeleteTarget.title}&rdquo;? This action cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteTarget(null)}
+                className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-xs font-medium hover:bg-[var(--surface-hover)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleDelete(confirmDeleteTarget.id)}
+                className="rounded-xl bg-[var(--danger)] px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {deleting ? "Deleting..." : "Delete Resume"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

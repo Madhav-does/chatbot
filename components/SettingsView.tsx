@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Download, Globe, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, Download, Globe, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { SUPPORTED_LANGUAGES, type LanguageCode } from "@/lib/constants";
 import type { UserSettings } from "@/lib/types/domain";
 import type { EntitlementStatus } from "@/lib/entitlements";
@@ -15,12 +16,14 @@ type SettingsViewProps = {
     outputTokens: number;
     totalTokens: number;
   };
+  isGuest?: boolean;
 };
 
 export function SettingsView({
   initialSettings,
   initialEntitlement,
   todayTokens,
+  isGuest = false,
 }: SettingsViewProps) {
   const router = useRouter();
   const [settings, setSettings] = useState(initialSettings);
@@ -228,6 +231,27 @@ export function SettingsView({
         </div>
       ) : null}
 
+      {isGuest ? (
+        <section className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 sm:p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="text-base font-semibold">Temporary Guest Session</h2>
+            <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+              Upgrade anytime
+            </span>
+          </div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            You are exploring Candidate AI in Guest Mode. Guest sessions are temporary and limited to {entitlement.dailyLimit} AI messages/day. Link an email address now to transfer your chats, profile details, and resumes permanently.
+          </p>
+          <Link
+            href="/login?upgrade=1"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] transition-colors"
+          >
+            <span>Save progress with Email</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </section>
+      ) : null}
+
       {/* Language Preference */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-3">
         <div className="flex items-center gap-2">
@@ -268,7 +292,11 @@ export function SettingsView({
             <h2 className="text-base font-semibold">Plan & Daily Usage</h2>
           </div>
           <span className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-semibold uppercase">
-            {entitlement.plan === "pro" ? "Pro (Test Mode)" : "Free Plan"}
+            {entitlement.plan === "guest"
+              ? "Guest (Temporary)"
+              : entitlement.plan === "pro"
+              ? "Pro (Test Mode)"
+              : "Free Plan"}
           </span>
         </div>
 

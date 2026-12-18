@@ -5,7 +5,7 @@ import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/gu
 import { generateJSON } from "@/lib/ai/provider";
 import { buildResumeAtsPrompt } from "@/lib/ai/prompts";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
-import { ResumeAtsFeedbackSchema } from "@/lib/types/domain";
+import { ResumeAtsFeedbackSchema, type ResumeAtsFeedback } from "@/lib/types/domain";
 
 const IdSchema = z.string().uuid();
 const AnalyzeSchema = z.object({
@@ -79,11 +79,23 @@ export async function POST(
 
     await logAiUsage(supabase, user.id, "resume", aiRes.usage);
 
+    const trimmedJd = parsed.data.job_description?.trim() ?? "";
+    const enrichedFeedback: ResumeAtsFeedback = {
+      ...aiRes.data,
+      analyzed_resume_title: resume.title,
+      analyzed_at: new Date().toISOString(),
+    };
+    if (trimmedJd) {
+      enrichedFeedback.analyzed_job_description_excerpt = trimmedJd.slice(0, 240);
+    } else {
+      delete enrichedFeedback.analyzed_job_description_excerpt;
+    }
+
     const { data: updated, error } = await supabase
       .from("resumes")
       .update({
-        ats_score: Math.round(aiRes.data.ats_score),
-        ats_feedback: aiRes.data,
+        ats_score: Math.round(enrichedFeedback.ats_score),
+        ats_feedback: enrichedFeedback,
       })
       .eq("id", id)
       .eq("user_id", user.id)
@@ -97,7 +109,7 @@ export async function POST(
       );
     }
 
-    return NextResponse.json({ resume: updated, feedback: aiRes.data });
+    return NextResponse.json({ resume: updated, feedback: enrichedFeedback });
   } catch (err) {
     return handleApiError(err, "Failed to analyze resume.");
   }

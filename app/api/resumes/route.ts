@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { ensureUserRecords } from "@/lib/supabase/bootstrap";
 import { getFullCandidateProfile } from "@/lib/profile/service";
+import { allocateUniqueResumeTitle } from "@/lib/resumes/grounding";
 import { STORAGE_BUCKET } from "@/lib/constants";
 import { ResumeContentSchema, type ResumeContent } from "@/lib/types/domain";
 
@@ -20,9 +21,9 @@ function buildResumeContentFromProfile(
   const { core, education, skills, experiences, projects } = profile;
   return {
     full_name: core.full_name || "[Your Full Name]",
-    email: core.email || "[your.email@example.com]",
-    phone: core.phone || "[+91 XXXXXXXXXX]",
-    location: [core.city, core.state].filter(Boolean).join(", ") || "[City, Tamil Nadu]",
+    email: core.email || "[Your Email]",
+    phone: core.phone || "[Phone Number]",
+    location: [core.city, core.state].filter(Boolean).join(", ") || "[City, State]",
     headline: core.headline || "[Target Role | Key Skills]",
     summary:
       core.summary ||
@@ -137,7 +138,14 @@ export async function POST(request: Request) {
       content = ResumeContentSchema.parse({});
     }
 
-    if (parsed.data.is_master) {
+    const { uniqueTitle, hasMaster } = await allocateUniqueResumeTitle(
+      supabase,
+      user.id,
+      parsed.data.title
+    );
+    const shouldBeMaster = parsed.data.is_master || !hasMaster;
+
+    if (shouldBeMaster) {
       await supabase
         .from("resumes")
         .update({ is_master: false })
@@ -148,9 +156,9 @@ export async function POST(request: Request) {
       .from("resumes")
       .insert({
         user_id: user.id,
-        title: parsed.data.title,
+        title: uniqueTitle,
         role_target: parsed.data.role_target,
-        is_master: parsed.data.is_master,
+        is_master: shouldBeMaster,
         content,
       })
       .select("*")
@@ -161,9 +169,9 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ resume: data });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to create resume." },
+      { error: "Could not create your resume right now. Please try again." },
       { status: 500 }
     );
   }

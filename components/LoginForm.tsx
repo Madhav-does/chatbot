@@ -1,23 +1,58 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Phone, Shield } from "lucide-react";
+import { ArrowRight, Mail, Phone, Shield, Sparkles } from "lucide-react";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { APP_NAME, APP_TAGLINE } from "@/lib/constants";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 type AuthMode = "email" | "phone";
 
-export function LoginForm({ initialError }: { initialError?: string }) {
+export function LoginForm({
+  initialError,
+  isGuestUpgrade = false,
+}: {
+  initialError?: string;
+  isGuestUpgrade?: boolean;
+}) {
   const router = useRouter();
   const [mode, setMode] = useState<AuthMode>("email");
   const [identifier, setIdentifier] = useState("");
   const [otp, setOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isGuestUpgrade) return;
+    fetch("/api/auth/guest/prepare-upgrade", { method: "POST" }).catch(() => {});
+  }, [isGuestUpgrade]);
+
+  async function handleContinueAsGuest() {
+    if (guestLoading || loading) return;
+    setGuestLoading(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const res = await fetch("/api/auth/guest", { method: "POST" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(
+          json?.error ?? "Could not start Guest Mode right now. Try email sign-in instead."
+        );
+        setGuestLoading(false);
+        return;
+      }
+      router.push("/");
+      router.refresh();
+    } catch {
+      setError("Network error while starting Guest Mode. Please try again.");
+      setGuestLoading(false);
+    }
+  }
 
   function normalizePhone(input: string): string {
     const trimmed = input.replace(/\s+/g, "");
@@ -120,6 +155,10 @@ export function LoginForm({ initialError }: { initialError?: string }) {
         return;
       }
 
+      if (isGuestUpgrade) {
+        await fetch("/api/auth/guest/migrate", { method: "POST" }).catch(() => {});
+      }
+
       router.push("/");
       router.refresh();
     } catch (err) {
@@ -154,10 +193,39 @@ export function LoginForm({ initialError }: { initialError?: string }) {
         </div>
 
         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm space-y-5">
+          {isGuestUpgrade ? (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+              <div className="font-semibold">Save your Guest progress permanently</div>
+              <p className="opacity-90">
+                Verify your Email (or Phone) below. Your current guest chats, career profile details, and uploaded resumes will transfer automatically to your account.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 pb-4 border-b border-[var(--border)]">
+              <button
+                type="button"
+                disabled={guestLoading || loading}
+                onClick={handleContinueAsGuest}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-60 transition-colors"
+              >
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <span>{guestLoading ? "Starting Guest session..." : "Continue as Guest"}</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)] text-center">
+                Explore careers and chat right away with no sign-up required. Guest sessions are temporary (12 AI messages/day) — you can upgrade with an Email anytime to keep your progress.
+              </p>
+            </div>
+          )}
+
           <div>
-            <h2 className="text-base font-semibold">Sign in or create account</h2>
+            <h2 className="text-base font-semibold">
+              {isGuestUpgrade ? "Link an Email or Phone" : "Continue with Email or Phone"}
+            </h2>
             <p className="text-xs text-[var(--text-muted)] mt-1">
-              Use a one-time passcode via Email or Indian mobile number. No password needed.
+              {isGuestUpgrade
+                ? "Enter a one-time passcode to convert your guest session into a permanent account."
+                : "Use a one-time passcode via Email or Indian mobile number to save chats across devices."}
             </p>
           </div>
 

@@ -85,12 +85,14 @@ type ChatWorkspaceProps = {
   initialProposals: ProfileProposal[];
   initialConversationId: string | null;
   preferredLanguageLabel: string;
+  isGuest?: boolean;
 };
 
 const STAGE_ICONS = [
   GraduationCap,
   Sparkles,
   Briefcase,
+  Sparkles,
   MessageSquarePlus,
 ] as const;
 
@@ -231,6 +233,7 @@ export function ChatWorkspace({
   initialProposals,
   initialConversationId,
   preferredLanguageLabel,
+  isGuest = false,
 }: ChatWorkspaceProps) {
   const [conversations, setConversations] =
     useState<ChatConversation[]>(initialConversations);
@@ -485,7 +488,7 @@ export function ChatWorkspace({
     try {
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("is_master", "true");
+      formData.append("is_master", "auto");
       if (activeConversationId) {
         formData.append("conversation_id", activeConversationId);
       } else {
@@ -516,7 +519,11 @@ export function ChatWorkspace({
 
       const realUserId = json.userMessageId || userMsgId;
       const realAssistantId = json.assistantMessageId || assistantMsgId;
-      const assistantContent = `I read your resume (${file.name}) and saved it to your Resumes. Review the extracted profile suggestion below to update your Candidate Profile, or ask me to check ATS readiness, improve bullet points, or compare it against a job description.`;
+      const warningsNote =
+        Array.isArray(json.warnings) && json.warnings.length > 0
+          ? `\n\nNote: ${json.warnings.join(" ")}`
+          : "";
+      const assistantContent = `I read your resume (${file.name}) and saved it as "${json.resume.title}". Review the extracted profile suggestion below before saving it to your Candidate Profile, or open Resumes to check ATS readiness and improve bullet points.${warningsNote}`;
 
       setMessages((prev) =>
         prev.map((m) => {
@@ -1026,6 +1033,19 @@ export function ChatWorkspace({
               messages.length === 0 ? "min-h-full justify-center py-6" : "py-4 pb-6"
             }`}
           >
+            {isGuest && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs">
+                <span className="text-[var(--text)]">
+                  <strong>Guest Mode:</strong> Temporary session (12 AI messages/day). Your progress isn&apos;t linked to an email yet.
+                </span>
+                <Link
+                  href="/login?upgrade=1"
+                  className="font-semibold text-[var(--accent)] hover:underline shrink-0"
+                >
+                  Save with Email →
+                </Link>
+              </div>
+            )}
             {loadingThread ? (
               <div className="flex items-center justify-center gap-2 py-16 text-sm text-[var(--text-muted)]">
                 <TypingDots />
@@ -1035,12 +1055,12 @@ export function ChatWorkspace({
               <div className="mx-auto flex w-full max-w-xl flex-col items-center text-center">
                 <AssistantAvatar />
                 <h1 className="mt-4 text-xl font-semibold tracking-tight sm:text-2xl">
-                  Hey there! I&apos;m Candidate AI.
+                  Hey! I&apos;m Candidate AI.
                 </h1>
                 <p className="mt-2 max-w-md text-xs sm:text-sm leading-relaxed text-[var(--text-muted)]">
                   I&apos;m here to help you figure out your next step. Whether you&apos;re
-                  studying, looking for your first job, or simply confused about what to do
-                  next, we can figure it out together.
+                  studying, looking for your first job, or exploring career options, we
+                  can figure it out together.
                 </p>
                 <p className="mt-3 text-xs sm:text-sm font-medium text-[var(--text)]">
                   Where are you right now?

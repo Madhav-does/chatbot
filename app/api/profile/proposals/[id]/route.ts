@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { applyApprovedProfileChanges } from "@/lib/profile/service";
+import {
+  applyApprovedProfileChanges,
+  sanitizeProposedProfileChanges,
+} from "@/lib/profile/service";
+import { sanitizeUserFacingError } from "@/lib/ai/guard";
 
 const ActionSchema = z.object({
   action: z.enum(["approve", "reject"]),
+  edited_changes: z.record(z.string(), z.unknown()).optional(),
 });
 
 const IdSchema = z.string().uuid();
@@ -53,11 +58,19 @@ export async function POST(
     }
 
     if (parsed.data.action === "approve") {
-      await applyApprovedProfileChanges(
-        supabase,
-        user.id,
-        proposal.proposed_changes
-      );
+      const changesToApply = parsed.data.edited_changes
+        ? sanitizeProposedProfileChanges(parsed.data.edited_changes)
+        : sanitizeProposedProfileChanges(proposal.proposed_changes);
+
+      if (parsed.data.edited_changes) {
+        await supabase
+          .from("profile_change_proposals")
+          .update({ proposed_changes: changesToApply })
+          .eq("id", id)
+          .eq("user_id", user.id);
+      }
+
+      await applyApprovedProfileChanges(supabase, user.id, changesToApply);
     }
 
     const newStatus = parsed.data.action === "approve" ? "approved" : "rejected";
@@ -82,7 +95,12 @@ export async function POST(
     return NextResponse.json({ proposal: updated });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to process proposal." },
+      {
+        error: sanitizeUserFacingError(
+          err,
+          "Could not save your profile update. Please review the fields and try again."
+        ),
+      },
       { status: 500 }
     );
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { normalizeUntrustedMarkdownText } from "@/lib/security/sanitize-markdown";
 
 function renderInline(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
@@ -52,7 +53,7 @@ function renderInline(text: string): React.ReactNode[] {
 }
 
 export function MarkdownText({ content }: { content: string }) {
-  const lines = content.split(/\r?\n/);
+  const lines = normalizeUntrustedMarkdownText(content).split(/\r?\n/);
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let keyCounter = 0;

@@ -343,6 +343,14 @@ export const ResumeAtsFeedbackSchema = z.object({
   ),
   missing_keywords_or_skills: z.array(z.string()),
   recommended_improvements: z.array(z.string()),
+  matching_skills: z.array(z.string()).optional(),
+  missing_required_skills: z.array(z.string()).optional(),
+  missing_preferred_skills: z.array(z.string()).optional(),
+  experience_gaps: z.array(z.string()).optional(),
+  keyword_coverage_percent: z.number().min(0).max(100).optional(),
+  analyzed_job_description_excerpt: z.string().optional(),
+  analyzed_resume_title: z.string().optional(),
+  analyzed_at: z.string().optional(),
 });
 
 export type ResumeContent = z.infer<typeof ResumeContentSchema>;

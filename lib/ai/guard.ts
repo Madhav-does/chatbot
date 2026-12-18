@@ -6,6 +6,7 @@ import { ensureUserRecords } from "@/lib/supabase/bootstrap";
 import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
 import { extractClientIp } from "@/lib/security/sanitize";
 import { checkDailyChatEntitlement } from "@/lib/entitlements";
+import { isGuestUser } from "@/lib/auth/guest";
 import { AIProviderError, type AIUsage } from "@/lib/ai/provider";
 import { captureServerError } from "@/lib/observability/error-tracking";
 import type { LanguageCode, OrchestratorModule } from "@/lib/constants";
@@ -14,7 +15,8 @@ export type AuthorizedContext = {
   supabase: SupabaseClient;
   user: User;
   language: LanguageCode;
-  planTier: "free" | "pro";
+  planTier: "guest" | "free" | "pro";
+  isGuest: boolean;
 };
 
 export async function requireAuthorizedAiUser(
@@ -42,7 +44,9 @@ export async function requireAuthorizedAiUser(
     .eq("user_id", user.id)
     .single();
 
-  if (!settings?.dpdp_consent_accepted) {
+  const isGuest = isGuestUser(user);
+
+  if (!settings?.dpdp_consent_accepted && !isGuest) {
     return {
       errorResponse: NextResponse.json(
         {
@@ -71,7 +75,11 @@ export async function requireAuthorizedAiUser(
     throw err;
   }
 
-  const entitlement = await checkDailyChatEntitlement(supabase, user.id);
+  const entitlement = await checkDailyChatEntitlement(
+    supabase,
+    user.id,
+    isGuestUser(user)
+  );
   if (!entitlement.allowed) {
     const now = new Date();
     const nextUtcMidnight = Date.UTC(
@@ -98,8 +106,9 @@ export async function requireAuthorizedAiUser(
     ctx: {
       supabase,
       user,
-      language: (settings.preferred_language || "en") as LanguageCode,
+      language: (settings?.preferred_language || "en") as LanguageCode,
       planTier: entitlement.plan,
+      isGuest: isGuestUser(user),
     },
   };
 }
@@ -118,6 +127,30 @@ export async function logAiUsage(
     output_tokens: usage.outputTokens,
     total_tokens: usage.totalTokens,
   });
+}
+
+export function sanitizeUserFacingError(
+  err: unknown,
+  fallbackMessage: string
+): string {
+  if (err instanceof AIProviderError || err instanceof RateLimitError) {
+    return err.message;
+  }
+  if (err instanceof Error) {
+    const msg = err.message.trim();
+    if (
+      !msg ||
+      msg.startsWith("[") ||
+      msg.startsWith("{") ||
+      /postgres|supabase|pgrst|violates|relation|column|constraint|syntax error|jwt/i.test(
+        msg
+      )
+    ) {
+      return fallbackMessage;
+    }
+    return msg;
+  }
+  return fallbackMessage;
 }
 
 export function handleApiError(err: unknown, fallbackMessage: string): NextResponse {

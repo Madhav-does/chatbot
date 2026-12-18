@@ -108,14 +108,14 @@ async function ReportsContent() {
               href="/profile"
               className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1 hover:border-[var(--accent)] transition-colors"
             >
-              <div className="text-[11px] text-[var(--text-muted)]">Profile strength</div>
+              <div className="text-[11px] text-[var(--text-muted)]">Profile completion</div>
               <div className="text-base font-semibold">{completion.percent}%</div>
             </Link>
             <Link
               href="/resumes"
               className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1 hover:border-[var(--accent)] transition-colors"
             >
-              <div className="text-[11px] text-[var(--text-muted)]">Resume readiness</div>
+              <div className="text-[11px] text-[var(--text-muted)]">Resume status</div>
               <div className="text-base font-semibold">
                 {resumesList.length === 0
                   ? "None yet"
@@ -134,10 +134,34 @@ async function ReportsContent() {
               </div>
             </Link>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1">
-              <div className="text-[11px] text-[var(--text-muted)]">Practice sessions</div>
+              <div className="text-[11px] text-[var(--text-muted)]">Practice &amp; roadmaps</div>
               <div className="text-base font-semibold">
-                {interviews.length} interviews · {assessments.length} quizzes
+                {interviews.length} interviews · {assessments.length} quizzes · {roadmaps.length} roadmaps
               </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[var(--text-muted)]">
+            <div>
+              <strong>Saved interests / target roles:</strong>{" "}
+              {profile.core.target_roles.length > 0
+                ? profile.core.target_roles.join(", ")
+                : "Not selected yet"}
+            </div>
+            <div>
+              <strong>Recommended next step:</strong>{" "}
+              {completion.missingSections.length > 0 ? (
+                <Link href="/profile" className="text-[var(--accent)] font-medium hover:underline">
+                  Add {completion.missingSections[0].label.toLowerCase()} (optional)
+                </Link>
+              ) : resumesList.length === 0 ? (
+                <Link href="/resumes" className="text-[var(--accent)] font-medium hover:underline">
+                  Upload or create a resume
+                </Link>
+              ) : (
+                <Link href="/" className="text-[var(--accent)] font-medium hover:underline">
+                  Ask Candidate AI for a mock interview or role roadmap
+                </Link>
+              )}
             </div>
           </div>
         </section>

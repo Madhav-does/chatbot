@@ -6,6 +6,7 @@ import { SettingsView } from "@/components/SettingsView";
 import { getAuthPageContext } from "@/lib/server/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { checkDailyChatEntitlement } from "@/lib/entitlements";
+import { isGuestUser } from "@/lib/auth/guest";
 
 async function SettingsContent() {
   const ctx = await getAuthPageContext();
@@ -13,7 +14,8 @@ async function SettingsContent() {
   if (!ctx.user) redirect("/login");
 
   const supabase = await createServerSupabaseClient();
-  const entitlement = await checkDailyChatEntitlement(supabase, ctx.user.id);
+  const isGuest = isGuestUser(ctx.user);
+  const entitlement = await checkDailyChatEntitlement(supabase, ctx.user.id, isGuest);
   const today = new Date().toISOString().slice(0, 10);
 
   const { data: usageRows } = await supabase
@@ -40,6 +42,7 @@ async function SettingsContent() {
         initialSettings={ctx.settings}
         initialEntitlement={entitlement}
         todayTokens={todayTokens}
+        isGuest={isGuest}
       />
     </AppShell>
   );

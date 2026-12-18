@@ -4,7 +4,12 @@ import { MAX_TEXT_INPUT_CHARS, STORAGE_BUCKET } from "@/lib/constants";
 import { handleApiError, logAiUsage, requireAuthorizedAiUser } from "@/lib/ai/guard";
 import { generateJSON, type AIAttachment } from "@/lib/ai/provider";
 import { buildResumeParserPrompt } from "@/lib/ai/prompts";
-import { sanitizeProposedProfileChanges } from "@/lib/profile/service";
+import { getFullCandidateProfile, sanitizeProposedProfileChanges } from "@/lib/profile/service";
+import {
+  allocateUniqueResumeTitle,
+  computeProfileComparison,
+  groundExtractedResumeAgainstSource,
+} from "@/lib/resumes/grounding";
 import { validateUploadedResumeFile } from "@/lib/security/file-validation";
 import { wrapUntrustedInput } from "@/lib/security/sanitize";
 import { ResumeContentSchema, type ResumeContent } from "@/lib/types/domain";
@@ -120,7 +125,8 @@ export async function POST(request: Request) {
     const roleTarget =
       String(formData.get("role_target") ?? "General / Master").trim().slice(0, 120) ||
       "General / Master";
-    const isMaster = String(formData.get("is_master") ?? "true") === "true";
+    const requestedTitle = String(formData.get("title") ?? "").trim().slice(0, 100);
+    const rawIsMaster = String(formData.get("is_master") ?? "auto").trim().toLowerCase();
     const rawConversationId = String(formData.get("conversation_id") ?? "").trim();
     const createConversation = String(formData.get("create_conversation") ?? "") === "true";
 
@@ -235,9 +241,35 @@ export async function POST(request: Request) {
       throw parseErr;
     }
 
-    const derivedProposal = buildProfileProposalFromResumeContent(parsedAi.data);
+    const grounding = groundExtractedResumeAgainstSource(
+      parsedAi.data,
+      extractedPlainText || undefined
+    );
+    const groundedContent = grounding.grounded;
+
+    const derivedProposal = buildProfileProposalFromResumeContent(groundedContent);
+    const existingProfile = await getFullCandidateProfile(supabase, user.id).catch(
+      () => null
+    );
+    const profileComparison = computeProfileComparison(
+      derivedProposal,
+      existingProfile
+    );
 
     await logAiUsage(supabase, user.id, "resume", parsedAi.usage);
+
+    const baseResumeTitle =
+      requestedTitle ||
+      safeName.replace(/\.[^.]+$/, "").slice(0, 90) ||
+      "Uploaded Resume";
+    const { uniqueTitle: resumeTitle, hasMaster } = await allocateUniqueResumeTitle(
+      supabase,
+      user.id,
+      baseResumeTitle
+    );
+
+    const isMaster =
+      rawIsMaster === "true" || (rawIsMaster !== "false" && !hasMaster);
 
     if (isMaster) {
       await supabase
@@ -246,9 +278,6 @@ export async function POST(request: Request) {
         .eq("user_id", user.id);
     }
 
-    const resumeTitle =
-      safeName.replace(/\.[^.]+$/, "").slice(0, 100) || "Uploaded Resume";
-
     const { data: savedResume, error: insertErr } = await supabase
       .from("resumes")
       .insert({
@@ -256,9 +285,9 @@ export async function POST(request: Request) {
         title: resumeTitle,
         role_target: roleTarget,
         is_master: isMaster,
-        content: parsedAi.data,
+        content: groundedContent,
         raw_extracted_text: (
-          extractedPlainText || formatResumeContentAsText(parsedAi.data)
+          extractedPlainText || formatResumeContentAsText(groundedContent)
         ).slice(0, MAX_TEXT_INPUT_CHARS),
         source_file_path: storagePath,
         source_file_name: safeName,
@@ -380,6 +409,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       resume: savedResume,
       proposal: proposal ?? null,
+      profileComparison,
+      warnings: grounding.warnings,
+      missingSections: grounding.missingSections,
       conversationId: linkedConversationId,
       userMessageId,
       assistantMessageId,

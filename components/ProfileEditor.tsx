@@ -250,12 +250,21 @@ export function ProfileEditor({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-sm font-semibold">
-            Your profile strength – {completion.percent}%
+            Your profile is {completion.percent}% complete.
           </div>
           <span className="text-xs text-[var(--text-muted)]">
             {completion.completedCount} of {completion.totalCount} sections ready (optional)
           </span>
         </div>
+
+        <p className="text-xs text-[var(--text-muted)]">
+          {completion.missingSections.length > 0
+            ? `Add your ${completion.missingSections
+                .slice(0, 2)
+                .map((s) => s.label.toLowerCase())
+                .join(" and ")} to get better career recommendations — or skip and explore anytime.`
+            : "Your core sections look well filled out. Keep updating as you learn new skills or build projects."}
+        </p>
 
         <div
           role="progressbar"

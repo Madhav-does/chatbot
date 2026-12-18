@@ -16,8 +16,9 @@ import { APP_NAME } from "@/lib/constants";
 
 type AppShellProps = {
   children: React.ReactNode;
-  planTier?: "free" | "pro";
+  planTier?: "guest" | "free" | "pro";
   userLabel?: string;
+  isGuest?: boolean;
 };
 
 const NAV_ITEMS = [
@@ -28,9 +29,18 @@ const NAV_ITEMS = [
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
-export function AppShell({ children, planTier = "free", userLabel }: AppShellProps) {
+export function AppShell({
+  children,
+  planTier = "free",
+  userLabel,
+  isGuest: isGuestProp,
+}: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const isGuest =
+    Boolean(isGuestProp) ||
+    Boolean(userLabel && userLabel.endsWith("@guest.candidateai.local"));
+  const displayUserLabel = isGuest ? "Guest session" : userLabel;
 
   async function handleSignOut() {
     try {
@@ -98,9 +108,17 @@ export function AppShell({ children, planTier = "free", userLabel }: AppShellPro
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            {userLabel ? (
+            {isGuest ? (
+              <Link
+                href="/login?upgrade=1"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-500/20 dark:text-amber-200 transition-colors"
+              >
+                <span>Guest</span>
+                <span className="hidden sm:inline">· Save account</span>
+              </Link>
+            ) : displayUserLabel ? (
               <span className="hidden lg:inline text-xs text-[var(--text-muted)] max-w-[160px] truncate">
-                {userLabel}
+                {displayUserLabel}
               </span>
             ) : null}
             <ThemeToggle />

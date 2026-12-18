@@ -5,6 +5,7 @@ import { ChatWorkspace } from "@/components/ChatWorkspace";
 import { DpdpConsentGate } from "@/components/DpdpConsentGate";
 import { SetupNotice } from "@/components/SetupNotice";
 import { SUPPORTED_LANGUAGES } from "@/lib/constants";
+import { isGuestUser } from "@/lib/auth/guest";
 import { getAuthPageContext } from "@/lib/server/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
@@ -19,7 +20,7 @@ async function HomeContent() {
   if (!ctx.configured) return <SetupNotice />;
   if (!ctx.user) redirect("/login");
 
-  if (!ctx.settings.dpdp_consent_accepted) {
+  if (!ctx.settings.dpdp_consent_accepted && !isGuestUser(ctx.user)) {
     return (
       <AppShell
         planTier={ctx.settings.plan_tier}
@@ -102,10 +103,13 @@ async function HomeContent() {
     (l) => l.code === ctx.settings.preferred_language
   );
 
+  const isGuest = isGuestUser(ctx.user);
+
   return (
     <AppShell
       planTier={ctx.settings.plan_tier}
       userLabel={ctx.user.email || ctx.user.phone || undefined}
+      isGuest={isGuest}
     >
       <ChatWorkspace
         initialConversations={convList}
@@ -113,6 +117,7 @@ async function HomeContent() {
         initialProposals={initialProposals}
         initialConversationId={initialConversationId}
         preferredLanguageLabel={langObj?.label ?? "English"}
+        isGuest={isGuest}
       />
     </AppShell>
   );

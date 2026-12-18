@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { ensureUserRecords } from "@/lib/supabase/bootstrap";
+import { sanitizeUserFacingError } from "@/lib/ai/guard";
 import { getFullCandidateProfile } from "@/lib/profile/service";
 import { ProfileCoreUpdateSchema } from "@/lib/types/domain";
 
@@ -33,7 +34,7 @@ export async function GET() {
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not load profile." },
+      { error: sanitizeUserFacingError(err, "Could not load your profile.") },
       { status: 500 }
     );
   }
@@ -81,7 +82,12 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ core: data });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to save profile." },
+      {
+        error: sanitizeUserFacingError(
+          err,
+          "Could not save your profile right now. Please try again."
+        ),
+      },
       { status: 500 }
     );
   }

@@ -49,6 +49,7 @@ export function validateResumeFilePrecheck(file: {
   return { ok: true };
 }
 
+export const GUEST_DAILY_AI_MESSAGES = 12;
 export const FREE_DAILY_AI_MESSAGES = 30;
 export const PRO_DAILY_AI_MESSAGES = 300;
 
@@ -137,15 +138,19 @@ export const QUICK_ACTION_CHIPS = [
     prompt: "I'm still studying right now and figuring out my options. Help me explore what fits me.",
   },
   {
-    label: "I've just finished school or college.",
-    prompt: "I've just finished school or college and I'm figuring out my next step.",
+    label: "I've completed school or college.",
+    prompt: "I've completed school or college and I'm figuring out my next step.",
   },
   {
     label: "I'm looking for a job.",
     prompt: "I'm looking for a job and would like help finding what fits me and preparing.",
   },
   {
-    label: "I have no idea yet.",
-    prompt: "I have no idea what career path to pursue yet. Can you help me explore step by step?",
+    label: "I'm exploring career options.",
+    prompt: "I'm exploring different career options and want to understand what might suit me.",
+  },
+  {
+    label: "I'm not sure yet.",
+    prompt: "I'm not sure what career path to pursue yet. Can you help me explore step by step?",
   },
 ] as const;
